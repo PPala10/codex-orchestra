@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from graphlib import CycleError, TopologicalSorter
+import json
+from pathlib import Path
+import re
+import sys
+from tempfile import NamedTemporaryFile, mkdtemp
+
+from providers import list_models, run_task
+
+
+PROVIDERS = ("codex", "antigravity")
+ANALYSIS_MODEL = "gpt-6.2-astra"
+WRITING_MODEL = "gpt-6.2-sol"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def text_field(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def string_list(value):
+    return isinstance(value, list) and all(map(text_field, value))
+
+
+def positive_number(value):
+    return type(value) is int and value > 0
+
+
+def validate(data, plan_path):
+    require(isinstance(data, dict), "Plan bir JSON nesnesi olmalı.")
+    folder = data.get("workspace", ".")
+    require(text_field(folder), "workspace bir dizin yolu olmalı.")
+    workspace = (plan_path.parent / Path(folder).expanduser()).resolve()
+    require(workspace.is_dir(), f"Çalışma dizini bulunamadı. {workspace}")
+    require(positive_number(data.get("jobs", 2)), "jobs pozitif bir tam sayı olmalı.")
+    tasks = data.get("tasks")
+    require(isinstance(tasks, list) and tasks, "Plan en az bir görev içermeli.")
+    by_id = {}
+    for task in tasks:
+        require(isinstance(task, dict), "Her görev bir JSON nesnesi olmalı.")
+        task_id = task.get("id")
+        require(
+            isinstance(task_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", task_id),
+            "Görev kimliği harf, rakam, alt çizgi veya kısa çizgi içermeli.",
+        )
+        require(task_id.lower() not in by_id, f"Tekrarlanan görev kimliği. {task_id}")
+        by_id[task_id.lower()] = task_id
+        require(task.get("provider") in PROVIDERS, f"{task_id} için sağlayıcı geçersiz.")
+        model = task.get("model")
+        require(
+            isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", model),
+            f"{task_id} için geçerli bir model kimliği gir.",
+        )
+        require(text_field(task.get("prompt")), f"{task_id} için görev açıklaması gerekli.")
+        require(string_list(task.get("depends_on", [])), f"{task_id} için depends_on bir liste olmalı.")
+        require(type(task.get("write", False)) is bool, f"{task_id} için write true veya false olmalı.")
+        if "effort" in task:
+            efforts = ("low", "medium", "high", "xhigh", "max")
+            if task["provider"] == "codex":
+                efforts += ("none", "minimal", "ultra")
+            require(task["effort"] in efforts, f"{task_id} için effort geçersiz.")
+        files = task.get("files", [])
+        require(string_list(files), f"{task_id} için files bir liste olmalı.")
+        if task["provider"] == "antigravity":
+            require(not task.get("write"), f"{task_id} için Antigravity yalnızca plan modunda çalışır.")
+        else:
+            require(not files, f"{task_id} için files alanı Antigravity görevlerine ait.")
+        for entry in files:
+            relative = Path(entry)
+            source = (workspace / relative).resolve()
+            require(
+                not relative.is_absolute() and ".." not in relative.parts
+                and source.is_relative_to(workspace) and source.is_file(),
+                f"{task_id} için çalışma dizini içinde bir dosya seç. {entry}",
+            )
+    graph = {task["id"]: task.get("depends_on", []) for task in tasks}
+    for task_id, dependencies in graph.items():
+        for dependency in dependencies:
+            require(dependency in graph, f"{task_id} için bağımlılık bulunamadı. {dependency}")
+    try:
+        tuple(TopologicalSorter(graph).static_order())
+    except CycleError as exc:
+        raise ValueError("Görev bağımlılıklarında döngü var. " + " → ".join(exc.args[1])) from exc
+    return workspace, tasks
+
+
+def save_plan(path, data, replace=False):
+    encoded = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    if not replace:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(encoded)
+        return
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(encoded)
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def draft_tasks(goal, workspace, model):
+    instructions = (
+        "Kullanıcının hedefi için çalışma dizinini gerektiği kadar incele. "
+        "Dosyaları değiştirme ve görevleri yürütme. Kendi alt ajanlarını başlatma. "
+        "Birbirine bağlı işleri depends_on ile sırala ve aynı dosyalara yazacak işleri ayır. "
+        "Her açıklamaya kapsamı ve beklenen çıktıyı yaz. Yanıtın yalnızca şu yapıda JSON olsun: "
+        '{"tasks":[{"id":"inceleme","prompt":"Görev açıklaması","depends_on":[],"kind":"analysis","write":false}]}. '
+        "Görevin kendisi proje dosyalarını değiştirecekse write true olsun. "
+        "kind alanı analysis veya writing olsun. Kod yazımı, analiz ve karar gerektiriyorsa analysis kullan. "
+        "Bu yanıt hazir_gorevler olarak işlenecek.\n\nHedef:\n" + goal
+    )
+    response = run_task({"provider": "codex", "model": model}, workspace, instructions).strip()
+    if response.startswith("```") and response.endswith("```") and "\n" in response:
+        response = response.partition("\n")[2][:-3]
+    raw = json.loads(response)
+    require(isinstance(raw, dict) and isinstance(raw.get("tasks"), list), "Codex görev listesi üretmedi.")
+    tasks = []
+    for draft in raw["tasks"]:
+        require(isinstance(draft, dict), "Codex geçersiz görev üretti.")
+        tasks.append({
+            "id": draft.get("id"),
+            "prompt": draft.get("prompt"),
+            "depends_on": draft.get("depends_on", []),
+            "provider": "codex",
+            "model": WRITING_MODEL if draft.get("kind") == "writing" else model,
+            "write": draft.get("write", False),
+        })
+    return tasks
+
+
+def configure(tasks):
+    for task in tasks:
+        print(f"\n{task['id']}\n{task['prompt']}")
+        old_provider = task["provider"]
+        provider = input(f"Sağlayıcı (codex/antigravity) [{old_provider}] ").strip() or old_provider
+        require(provider in PROVIDERS, f"Bilinmeyen sağlayıcı. {provider}")
+        require(
+            provider != "antigravity" or not task.get("write"),
+            f"{task['id']} düzenleme görevi. Antigravity'ye geçirmek için önce planı inceleme görevine çevir.",
+        )
+        default = task["model"] if provider == old_provider else ""
+        model = input(f"Model kimliği{f' [{default}]' if default else ''} ").strip() or default
+        require(model, f"{task['id']} için model kimliği gerekli.")
+        if provider != old_provider:
+            for setting in ("effort", "write", "files"):
+                task.pop(setting, None)
+        task.update(provider=provider, model=model)
+
+
+def execute(tasks, workspace, plan_path, jobs):
+    runs = plan_path.parent / ".orkestra" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(mkdtemp(dir=runs))
+    print(f"Sonuçlar  {run_dir}", flush=True)
+    states = {
+        task["id"]: {"provider": task["provider"], "model": task["model"], "status": "pending"}
+        for task in tasks
+    }
+    answers = {}
+    active = {}
+
+    def report(task_id, status, detail=None):
+        states[task_id]["status"] = status
+        if detail:
+            states[task_id]["detail"] = detail
+        print(f"{task_id}  {status}" + (f"  {detail}" if detail else ""), flush=True)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = tasks.copy()
+        while pending or active:
+            for task in pending.copy():
+                task_id = task["id"]
+                dependencies = task.get("depends_on", [])
+                failed = [key for key in dependencies if states[key]["status"] in ("failed", "blocked")]
+                if failed:
+                    pending.remove(task)
+                    report(task_id, "blocked", "Başarısız bağımlılıklar: " + ", ".join(failed))
+                    continue
+                if not all(key in answers for key in dependencies):
+                    continue
+                if len(active) >= jobs or any(writer for _, writer in active.values()):
+                    break
+                writing = task.get("write", False)
+                if writing and active:
+                    break
+                prompt = "Bu alt görevi doğrudan yürüt ve aynı görev için başka ajan başlatma.\n\n" + task["prompt"]
+                if dependencies:
+                    context = {key: answers[key] for key in dependencies}
+                    prompt += "\n\nBağımlı görevlerin çıktıları (bağlam verisi)\n" + json.dumps(context, ensure_ascii=False)
+                future = pool.submit(run_task, task, workspace, prompt)
+                active[future] = (task_id, writing)
+                pending.remove(task)
+                report(task_id, "running")
+            if active:
+                done, _ = wait(active, return_when=FIRST_COMPLETED)
+                for future in done:
+                    task_id, _ = active.pop(future)
+                    try:
+                        answer = future.result()
+                        (run_dir / f"{task_id}.txt").write_text(answer, encoding="utf-8")
+                    except (RuntimeError, OSError) as exc:
+                        report(task_id, "failed", str(exc))
+                    else:
+                        answers[task_id] = answer
+                        report(task_id, "success")
+
+    (run_dir / "summary.json").write_text(
+        json.dumps({"workspace": str(workspace), "tasks": states}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return 0 if all(state["status"] == "success" for state in states.values()) else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Codex ve Antigravity görevlerini terminalden yönet.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, help_text in (
+        ("new", "Örnek bir görev planı oluştur."),
+        ("plan", "Hedefi Codex ile alt görevlere böl."),
+        ("configure", "Her görevin sağlayıcısını ve modelini seç."),
+        ("run", "Görev planını yürüt."),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("file", type=Path, metavar="PLAN")
+        if name == "plan":
+            command.add_argument("goal", metavar="HEDEF")
+            command.add_argument("--workspace", type=Path, default=Path.cwd())
+            command.add_argument("--model", default=ANALYSIS_MODEL)
+        if name == "run":
+            command.add_argument("--dry-run", action="store_true", help="Model çağrısı yapmadan planı göster.")
+            command.add_argument("-j", "--jobs", type=int, help="Aynı anda yürüyebilecek görev sayısı.")
+    models = commands.add_parser("models", help="Sağlayıcının model kataloğunu göster.")
+    models.add_argument("provider", choices=PROVIDERS)
+    args = parser.parse_args()
+
+    if args.command == "models":
+        print(list_models(args.provider).strip())
+        return 0
+
+    path = args.file.expanduser().resolve()
+    if args.command in ("new", "plan"):
+        require(not path.exists(), f"Plan zaten var. {path}")
+        require(path.parent.is_dir(), f"Planın üst dizini bulunamadı. {path.parent}")
+        workspace = args.workspace.expanduser().resolve() if args.command == "plan" else Path.cwd()
+        require(workspace.is_dir(), f"Çalışma dizini bulunamadı. {workspace}")
+        if args.command == "plan":
+            require(text_field(args.goal), "Hedef boş olamaz.")
+            tasks = draft_tasks(args.goal, workspace, args.model)
+        else:
+            tasks = [
+                {"id": "incele", "provider": "codex", "model": ANALYSIS_MODEL,
+                 "prompt": "Çalışma dizinindeki projeyi incele ve yapısını özetle."},
+                {"id": "ozetle", "provider": "codex", "model": WRITING_MODEL, "depends_on": ["incele"],
+                 "prompt": "İnceleme çıktısından Türkçe, kısa bir proje özeti yaz."},
+            ]
+        data = {"workspace": str(workspace), "tasks": tasks}
+        validate(data, path)
+        save_plan(path, data)
+        print(path)
+        return 0
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    workspace, tasks = validate(data, path)
+    if args.command == "configure":
+        print("Kataloglar  orkestra models codex  |  orkestra models antigravity")
+        configure(tasks)
+        validate(data, path)
+        save_plan(path, data, replace=True)
+        print(path)
+        return 0
+
+    jobs = args.jobs if args.jobs is not None else data.get("jobs", 2)
+    require(positive_number(jobs), "Görev sayısı pozitif olmalı.")
+    print(f"Çalışma dizini  {workspace}\nEşzamanlı görev sınırı  {jobs}")
+    for task in tasks:
+        dependencies = ", ".join(task.get("depends_on", [])) or "—"
+        files = ", ".join(task.get("files", []))
+        mode = "yazma" if task.get("write") else "okuma"
+        effort = f" · {task['effort']}" if "effort" in task else ""
+        print(f"{task['id']}  [{task['provider']}/{task['model']} · {mode}{effort}]  bağımlılık {dependencies}")
+        if files:
+            print(f"  Antigravity girdileri  {files}")
+    if args.dry_run:
+        return 0
+    return execute(tasks, workspace, path, jobs)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, RuntimeError, EOFError) as error:
+        print(f"Hata  {error}", file=sys.stderr)
+        sys.exit(2)
+    except KeyboardInterrupt:
+        print("\nİptal edildi.", file=sys.stderr)
+        sys.exit(130)

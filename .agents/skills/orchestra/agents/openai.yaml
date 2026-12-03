@@ -1,0 +1,5 @@
+interface:
+  display_name: "Orchestra"
+  short_description: "Codex ve Antigravity alt görevlerini yönet"
+policy:
+  allow_implicit_invocation: false

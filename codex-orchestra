@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Build and launch a local Codex with a native /orchestra command."""
+
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parent
+BUILD = ROOT / ".orkestra" / "native"
+BINARY = BUILD / "codex"
+TAG = "rust-v0.173.0"
+UPSTREAM = "https://github.com/openai/codex.git"
+PATCHES = {
+    "codex-rs/tui/src/slash_command.rs": (
+        ("    Skills,\n", "    Skills,\n    Orchestra,\n"),
+        (
+            "            SlashCommand::Skills =>",
+            '            SlashCommand::Orchestra => "plan and run tasks with Orchestra",\n'
+            "            SlashCommand::Skills =>",
+        ),
+        (
+            "                | SlashCommand::Plan\n                | SlashCommand::Goal",
+            "                | SlashCommand::Plan\n                | SlashCommand::Orchestra\n"
+            "                | SlashCommand::Goal",
+        ),
+        (
+            "            | SlashCommand::Memories\n            | SlashCommand::Import",
+            "            | SlashCommand::Memories\n            | SlashCommand::Orchestra\n"
+            "            | SlashCommand::Import",
+        ),
+        (
+            "    #[test]\n    fn stop_command_is_canonical_name()",
+            """    #[test]
+    fn orchestra_is_available_in_the_slash_menu_with_arguments() {
+        let command = SlashCommand::Orchestra;
+        assert_eq!(SlashCommand::from_str("orchestra"), Ok(command));
+        assert!(command.supports_inline_args());
+        assert!(super::built_in_slash_commands().contains(&("orchestra", command)));
+    }
+
+    #[test]
+    fn stop_command_is_canonical_name()""",
+        ),
+    ),
+    "codex-rs/tui/src/chatwidget/slash_dispatch.rs": (
+        (
+            "            SlashCommand::Skills => {",
+            """            SlashCommand::Orchestra => {
+                self.insert_str("$orchestra ");
+            }
+            SlashCommand::Skills => {""",
+        ),
+        (
+            "            SlashCommand::Plan if !trimmed.is_empty() => {",
+            """            SlashCommand::Orchestra => {
+                let mut message = self.prepared_inline_user_message(
+                    args,
+                    text_elements,
+                    local_images,
+                    remote_image_urls,
+                    mention_bindings,
+                    source,
+                );
+                const ORCHESTRA_PREFIX: &str = "$orchestra ";
+                message.text.insert_str(0, ORCHESTRA_PREFIX);
+                for element in &mut message.text_elements {
+                    element.byte_range.start += ORCHESTRA_PREFIX.len();
+                    element.byte_range.end += ORCHESTRA_PREFIX.len();
+                }
+                self.submit_user_message_with_shell_escape_policy(
+                    message,
+                    ShellEscapePolicy::Disallow,
+                );
+            }
+            SlashCommand::Plan if !trimmed.is_empty() => {""",
+        ),
+        (
+            "            | SlashCommand::Skills\n            | SlashCommand::Import",
+            "            | SlashCommand::Skills\n            | SlashCommand::Orchestra\n"
+            "            | SlashCommand::Import",
+        ),
+    ),
+}
+
+
+def apply_patch(source):
+    updates = {}
+    for relative, rules in PATCHES.items():
+        path = source / relative
+        original = path.read_text(encoding="utf-8")
+        revised = original
+        for before, after in rules:
+            if revised.count(after) == 1:
+                continue
+            if revised.count(before) != 1:
+                raise RuntimeError(f"Codex {TAG} kaynak düzeni beklenenden farklı. {relative}")
+            revised = revised.replace(before, after, 1)
+        if revised != original:
+            updates[path] = revised
+    for path, revised in updates.items():
+        path.write_text(revised, encoding="utf-8")
+
+
+def rust_cargo():
+    cargo = shutil.which("cargo")
+    rustup = shutil.which("rustup")
+    if cargo and rustup:
+        return cargo
+    user_cargo = Path.home() / ".cargo" / "bin" / "cargo"
+    if user_cargo.is_file() and (user_cargo.parent / "rustup").is_file():
+        return str(user_cargo)
+    raise RuntimeError(
+        "Rust derleme araçları bulunamadı. https://rustup.rs üzerinden rustup kurup "
+        "./codex-orchestra --build komutunu tekrar çalıştır."
+    )
+
+
+def build():
+    cargo = rust_cargo()
+    git = shutil.which("git")
+    if not git:
+        raise RuntimeError("Kaynak kodu almak için git gerekli.")
+    BUILD.mkdir(parents=True, exist_ok=True)
+    source = BUILD / "source"
+    with (BUILD / "build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not source.exists():
+            with TemporaryDirectory(dir=BUILD, prefix="clone-") as staging:
+                checkout = Path(staging) / "source"
+                subprocess.run([git, "clone", "--depth", "1", "--branch", TAG, UPSTREAM, checkout], check=True)
+                checkout.rename(source)
+        head = subprocess.check_output([git, "-C", source, "rev-parse", "HEAD"], text=True).strip()
+        tagged = subprocess.check_output(
+            [git, "-C", source, "rev-parse", f"{TAG}^{{commit}}"], text=True,
+        ).strip()
+        if head != tagged:
+            raise RuntimeError(f"Yerel Codex kaynak kodu {TAG} sürümüyle eşleşmiyor.")
+        apply_patch(source)
+        workspace = source / "codex-rs"
+        cargo_env = os.environ.copy()
+        # Match upstream's Git fetcher for nested native-library submodules.
+        cargo_env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+        # Upstream release tags bump workspace versions without updating Cargo.lock.
+        subprocess.run([cargo, "update", "--workspace"], cwd=workspace, env=cargo_env, check=True)
+        target = BUILD / "target"
+        subprocess.run(
+            [cargo, "build", "--locked", "--release", "--target-dir", target,
+             "-p", "codex-cli", "--bin", "codex"],
+            cwd=workspace,
+            env=cargo_env,
+            check=True,
+        )
+        with TemporaryDirectory(dir=BUILD, prefix="install-") as staging:
+            binary = Path(staging) / "codex"
+            shutil.copy2(target / "release" / "codex", binary)
+            binary.replace(BINARY)
+    print(f"Kuruldu. {BINARY}", flush=True)
+    print("Başlatmak için ./codex-orchestra")
+
+
+def launch(args):
+    if not BINARY.is_file():
+        raise RuntimeError("Yerel Codex henüz derlenmedi. ./codex-orchestra --build")
+    if not any(arg.startswith("-C") or arg == "--cd" or arg.startswith("--cd=") for arg in args):
+        args = ["-C", str(ROOT), *args]
+    os.execv(BINARY, [str(BINARY), *args])
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--build"]:
+            build()
+        elif sys.argv[1:] == ["--help"]:
+            print("Kullanım: ./codex-orchestra --build | ./codex-orchestra [CODEX SEÇENEKLERİ]")
+        else:
+            launch(sys.argv[1:])
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f"Hata  {error}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
