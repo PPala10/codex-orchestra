@@ -52,6 +52,32 @@ else
 fi
 ```
 
+## `/orchestra` komutunu her projede kullanma
+
+Klonun kökünde `./codex-orchestra --build` komutuyla özel Codex sürümünü derle. Yukarıdaki beceri bağlantısını da oluştur. Ardından aynı dizinde, özel Codex’i bulunduğun proje dizininden açmak için kullanıcı düzeyinde bir komut ekle.
+
+```zsh
+mkdir -p "$HOME/.local/bin"
+orchestra_command="$HOME/.local/bin/codex-orchestra"
+if [[ ! -e "$orchestra_command" && ! -L "$orchestra_command" ]]; then
+  ln -s "$(pwd -P)/.orkestra/native/codex" "$orchestra_command"
+else
+  printf '%s\n' "Bağlantı hedefi zaten var. $orchestra_command"
+fi
+```
+
+`codex-orchestra` komutunu her dizinden kullanmak için `~/.local/bin` dizininin `PATH` içinde olduğundan emin ol. Dizin `PATH` içinde yoksa `~/.zshrc` dosyana `export PATH="$HOME/.local/bin:$PATH"` satırını ekle.
+
+Özel sürümü düz `codex` komutuyla açmak istiyorsan `~/.zshrc` dosyana şu zsh işlevini ekle.
+
+```zsh
+codex() {
+  "$HOME/.local/bin/codex-orchestra" "$@"
+}
+```
+
+`source ~/.zshrc` ile ayarı yükle. BIST Bot gibi çalışmak istediğin proje dizinine geç, `codex` veya `codex-orchestra` komutunu çalıştır ve Codex’in mesaj alanına `/orchestra` yaz. İlk sürümde komut `$orchestra` becerisini mesaj alanına ekler. Panel içeren bir derlemede Enter’a basınca Orkestra paneli açılır. Zsh işlevi etkileşimli terminaldeki `codex` çağrısını yönlendirir. Orkestra’nın alt süreçleri `PATH` üzerindeki `codex` çalıştırılabilir dosyasını kullanır.
+
 ## Görev planı
 
 `workspace`, plan dosyasına göre çalışma dizinidir. `tasks` dizisindeki her görev `id`, `provider`, `model` ve `prompt` alanlarını içerir. Sağlayıcı olarak `codex` veya `antigravity` yaz. Görevin talimatını `prompt` alanında değiştir.
