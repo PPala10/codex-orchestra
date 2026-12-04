@@ -108,6 +108,78 @@ def _antigravity_models(executable: str, directory: Path) -> str:
     return models
 
 
+def _antigravity_pinned_effort(label: str) -> str | None:
+    match = re.search(r"\((low|medium|high|xhigh|max)\)\s*$", label, re.IGNORECASE)
+    return match[1].casefold() if match else None
+
+
+def _antigravity_model_entries(catalogue: str) -> list[tuple[str, str]]:
+    """Return (provider ID, display label) pairs from agy's text catalogue."""
+    entries = []
+    for raw in catalogue.splitlines():
+        line = raw.strip()
+        if not line or line.casefold().rstrip(":") in {"available models", "no models available"}:
+            continue
+        line = re.sub(r"^(?:[-*•]+\s*)", "", line)
+        # Official agy output aligns a canonical ID and a display name in columns.
+        columns = re.match(r"^(\S+)(?:\t+| {2,})(.+?)\s*$", line)
+        if columns and re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*", columns.group(1)):
+            entries.append((columns.group(1), columns.group(2)))
+            continue
+        # Older output contains a display label, optionally followed by its slug.
+        if _antigravity_pinned_effort(line):
+            entries.append((line, line))
+            continue
+        legacy = re.fullmatch(r"(.+?)\s+\(([^()]*)\)", line)
+        if legacy:
+            display = legacy.group(1).strip()
+            slug = legacy.group(2).strip()
+            if re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*", slug):
+                entries.append((slug, display))
+            else:
+                entries.append((line, line))
+        else:
+            entries.append((line, line))
+    return list(dict.fromkeys(entries))
+
+
+def _resolve_antigravity_model(selector: str, effort: str | None, entries: list[tuple[str, str]]) -> tuple[str, str | None]:
+    """Resolve a selector to (agy model ID, effort to pass to agy)."""
+
+    exact = [(model_id, display) for model_id, display in entries if selector == model_id]
+    if not exact:
+        exact = [(model_id, display) for model_id, display in entries if selector == display]
+    if len(exact) > 1:
+        raise RuntimeError(f"Antigravity model seçimi belirsiz: {selector}")
+    if exact:
+        model_id, display = exact[0]
+        pinned = _antigravity_pinned_effort(display)
+        if effort and pinned:
+            if effort.casefold() != pinned.casefold():
+                raise RuntimeError(f"Antigravity model seçicisindeki effort ile görev effort değeri çelişiyor: {display}")
+            return model_id, None
+        return model_id, effort
+
+    candidates = []
+    for model_id, display in entries:
+        pinned = _antigravity_pinned_effort(display)
+        base = re.sub(r"\s*\([^()]*\)\s*$", "", display).strip() if pinned else display
+        alias = base.split()[-1] if base.split() else base
+        if selector.casefold() not in (base.casefold(), alias.casefold(), model_id.casefold()):
+            continue
+        if effort and pinned and pinned.casefold() == effort.casefold():
+            candidates.append((model_id, display, True))
+        elif not effort or not pinned:
+            candidates.append((model_id, display, False))
+    if len(candidates) == 1:
+        model_id, _, absorbed = candidates[0]
+        return model_id, None if absorbed else effort
+    if candidates:
+        choices = ", ".join(dict.fromkeys(display for _, display, _ in candidates))
+        raise RuntimeError(f"Antigravity model seçimi belirsiz: {selector}. Seçenekler: {choices}")
+    raise RuntimeError(f"Antigravity model kataloğunda bulunamadı: {selector}")
+
+
 def list_models(provider: str) -> str:
     if provider == "codex":
         title, models = _codex_catalog()
@@ -127,11 +199,16 @@ def model_options(provider: str) -> list[dict]:
     if provider == "codex":
         return _codex_catalog()[1]
     if provider == "antigravity":
-        models = []
-        for line in list_models(provider).splitlines():
-            match = re.search(r"\s\(([^\s()]+)\)$", line.strip())
-            if match:
-                models.append({"model": match[1], "efforts": ["low", "medium", "high", "xhigh", "max"]})
+        catalogue = list_models(provider)
+        legacy_ids = {
+            match[1] for line in catalogue.splitlines()
+            if (match := re.search(r"\s\(([a-z][a-z0-9._:/-]*)\)$", line.strip()))
+        }
+        models = [
+            {"model": model_id, "efforts": ["low", "medium", "high", "xhigh", "max"]
+             if model_id in legacy_ids and not _antigravity_pinned_effort(display) else []}
+            for model_id, display in _antigravity_model_entries(catalogue)
+        ]
         if not models:
             raise RuntimeError("Antigravity model kataloğunda model kimliği bulunamadı.")
         return models
@@ -196,15 +273,19 @@ def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
         _copy_selected_files(task.get("files", []), workspace, directory)
         executable = _executable("antigravity")
         model = task["model"]
-        models = _antigravity_models(executable, directory)
-        if not re.search(rf"(?<![\w.-]){re.escape(model)}(?![\w.-])", models):
-            raise RuntimeError(f"Antigravity model kataloğunda bulunamadı: {model}")
+        effort = task.get("effort")
+        try:
+            entries = _antigravity_model_entries(_antigravity_models(executable, directory))
+        except RuntimeError:
+            entries = []
+        if entries:
+            model, effort = _resolve_antigravity_model(model, effort, entries)
         args = [
             executable, "--model", model, "--mode", "plan", "--sandbox",
             "--output-format", "json", "--print-timeout", "14m",
         ]
-        if task.get("effort"):
-            args.extend(["--effort", task["effort"]])
+        if effort:
+            args.extend(["--effort", effort])
         result = _invoke([*args, "-p", prompt], cwd=directory)
         try:
             payload = json.loads(result.stdout)

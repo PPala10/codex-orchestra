@@ -91,7 +91,7 @@ codex() {
 `workspace`, plan dosyasına göre çalışma dizinidir. `tasks` dizisindeki her görev `id`, `provider`, `model` ve `prompt` alanlarını içerir. Sağlayıcı olarak `codex` veya `antigravity` yaz. Görevin talimatını `prompt` alanında değiştir.
 
 - `depends_on`, tamamlanmasını bekleyeceği görev kimliklerinin listesidir. Önceki görevlerin yanıtları, sağlayıcı farklı olsa da sonraki görevin girdisine eklenir.
-- `effort`, isteğe bağlı düşünme düzeyidir. Seçtiğin sağlayıcı ve modelin desteklediği değeri kullan.
+- `effort`, isteğe bağlı düşünme düzeyidir. Seçtiğin sağlayıcı ve modelin desteklediği değeri kullan. Antigravity için katalogdaki tam model adını veya kimliğini seçebilirsin. Düşünme düzeyi model adında yer alıyorsa ayrıca belirtmen gerekmez.
 - `write: true` yalnızca Codex görevleri içindir. Bu görevler çalışma dizinine yazabilir ve tek başına yürütülür.
 - `files` yalnızca Antigravity görevleri içindir. Çalışma dizinine göre belirtilen dosyalar geçici bir dizine kopyalanır. Bu listeye yalnızca görevin gerektirdiği ve Antigravity ile paylaşmak istediğin dosyaları ekle. `depends_on` ile aktarılan yanıtları da buna göre seç.
 

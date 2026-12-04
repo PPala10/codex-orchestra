@@ -53,3 +53,14 @@ class ModelOptionsTests(unittest.TestCase):
                 patch("providers._invoke", return_value=result):
             with self.assertRaisesRegex(RuntimeError, "Antigravity"):
                 providers.model_options("antigravity")
+
+    def test_antigravity_picker_lists_pinned_variants_without_an_effort_prompt(self):
+        result = CompletedProcess(["agy"], 0, "gemini-4-neon-high  Gemini 4 Neon (High)\n"
+                                  "Claude Sonnet 5.5 (Low)\nOrchestrator (Argon)\n", "")
+        with patch("providers._executable", return_value="agy"), \
+                patch("providers._invoke", return_value=result):
+            self.assertEqual(providers.model_options("antigravity"), [
+                {"model": "gemini-4-neon-high", "efforts": []},
+                {"model": "Claude Sonnet 5.5 (Low)", "efforts": []},
+                {"model": "Orchestrator (Argon)", "efforts": []},
+            ])

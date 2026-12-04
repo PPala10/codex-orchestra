@@ -37,8 +37,12 @@ def positive_number(value):
 def validate_model(selection, label):
     require(selection.get("provider") in PROVIDERS, f"{label} için sağlayıcı geçersiz.")
     model = selection.get("model")
+    if selection["provider"] == "antigravity":
+        valid_model = isinstance(model, str) and model.isprintable() and model == model.strip() and bool(model)
+    else:
+        valid_model = isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", model)
     require(
-        isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", model),
+        valid_model,
         f"{label} için geçerli bir model kimliği gir.",
     )
     if "effort" in selection:
