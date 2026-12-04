@@ -54,7 +54,7 @@ def _process_error(result: subprocess.CompletedProcess[str], detail: str = "") -
     return RuntimeError(f"{command} çalıştırma hatası ({result.returncode}): {details[-1200:]}")
 
 
-def _codex_models() -> str:
+def _codex_catalog() -> tuple[str, list[dict]]:
     home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
     try:
         catalogue = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
@@ -63,7 +63,7 @@ def _codex_models() -> str:
 
     models = _visible_codex_models(catalogue)
     if models:
-        return "Codex yerel model kataloğu\n" + "\n".join(models)
+        return "Codex yerel model kataloğu", models
 
     result = _invoke([_executable("codex"), "debug", "models", "--bundled"], timeout=CATALOG_TIMEOUT)
     if result.returncode:
@@ -74,10 +74,10 @@ def _codex_models() -> str:
         raise RuntimeError("Codex model kataloğu okunamadı.") from error
     if not models:
         raise RuntimeError("Codex model kataloğunda görünür model yok.")
-    return "Codex ile gelen modeller (hesap erişimi doğrulanmadı)\n" + "\n".join(models)
+    return "Codex ile gelen modeller (hesap erişimi doğrulanmadı)", models
 
 
-def _visible_codex_models(catalogue: object) -> list[str]:
+def _visible_codex_models(catalogue: object) -> list[dict]:
     if not isinstance(catalogue, dict) or not isinstance(catalogue.get("models"), list):
         return []
     rows = []
@@ -94,7 +94,7 @@ def _visible_codex_models(catalogue: object) -> list[str]:
                 level["effort"] for level in levels
                 if isinstance(level, dict) and isinstance(level.get("effort"), str)
             ]
-        rows.append(f"{slug} ({', '.join(efforts)})" if efforts else slug)
+        rows.append({"model": slug, "efforts": efforts})
     return rows
 
 
@@ -110,10 +110,31 @@ def _antigravity_models(executable: str, directory: Path) -> str:
 
 def list_models(provider: str) -> str:
     if provider == "codex":
-        return _codex_models()
+        title, models = _codex_catalog()
+        lines = [title]
+        for option in models:
+            slug = option["model"]
+            efforts = option["efforts"]
+            lines.append(f"{slug} ({', '.join(efforts)})" if efforts else slug)
+        return "\n".join(lines)
     if provider == "antigravity":
         with tempfile.TemporaryDirectory(prefix="orchestra-agy-models-") as temporary:
             return _antigravity_models(_executable(provider), Path(temporary))
+    raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
+
+
+def model_options(provider: str) -> list[dict]:
+    if provider == "codex":
+        return _codex_catalog()[1]
+    if provider == "antigravity":
+        models = []
+        for line in list_models(provider).splitlines():
+            match = re.search(r"\s\(([^\s()]+)\)$", line.strip())
+            if match:
+                models.append({"model": match[1], "efforts": ["low", "medium", "high", "xhigh", "max"]})
+        if not models:
+            raise RuntimeError("Antigravity model kataloğunda model kimliği bulunamadı.")
+        return models
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 

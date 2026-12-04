@@ -22,9 +22,9 @@ class NativeLauncherTests(unittest.TestCase):
             lockfile.write_text('version = "0.0.0"\n')
             binary = native / "codex"
 
-            def run_cargo(command, *, cwd, check, env=None):
-                self.assertEqual(cwd, workspace)
+            def run_cargo(command, *, cwd=None, check, env=None):
                 self.assertTrue(check)
+                self.assertEqual(cwd, workspace)
                 self.assertEqual((env or {}).get("CARGO_NET_GIT_FETCH_WITH_CLI"), "true")
                 if command[1:] == ["update", "--workspace"]:
                     lockfile.write_text('version = "0.173.0"\n')
@@ -73,11 +73,82 @@ class NativeLauncherTests(unittest.TestCase):
         binary, arguments = execute.call_args.args
         self.assertEqual(arguments, [str(binary), "-C", "/path with spaces", "--no-alt-screen"])
 
+    def test_patch_installs_panel_sources_and_is_idempotent(self):
+        launcher = runpy.run_path(str(LAUNCHER))
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            for relative, rules in launcher["PATCHES"].items():
+                path = source / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("\n".join(before for before, _ in rules))
+            launcher["apply_patch"](source)
+            patched = {relative: (source / relative).read_text() for relative in launcher["PATCHES"]}
+            for relative, rules in launcher["PATCHES"].items():
+                for _, after in rules:
+                    self.assertEqual(patched[relative].count(after), 1, relative)
+            for relative, origin in launcher["NEW_FILES"].items():
+                self.assertEqual((source / relative).read_text(), origin.read_text())
+            dispatch = patched["codex-rs/tui/src/chatwidget/slash_dispatch.rs"]
+            self.assertIn("self.open_orchestra_panel(/*request*/ None);", dispatch)
+            self.assertIn("self.open_orchestra_panel(Some(message.text));", dispatch)
+            self.assertNotIn('insert_str("$orchestra ")', dispatch)
+            launcher["apply_patch"](source)
+            for relative in launcher["PATCHES"]:
+                self.assertEqual((source / relative).read_text(), patched[relative])
+
+    def test_build_resets_only_patched_files_when_replacing_older_patch(self):
+        launcher = runpy.run_path(str(LAUNCHER))
+        build = launcher["build"]
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory)
+            workspace = native / "source" / "codex-rs"
+            workspace.mkdir(parents=True)
+            binary = native / "codex"
+            patch_attempts = []
+            git_commands = []
+
+            def fake_apply_patch(source):
+                patch_attempts.append(source)
+                if len(patch_attempts) == 1:
+                    raise RuntimeError("stale patch")
+
+            def run_command(command, *, cwd=None, check, env=None):
+                self.assertTrue(check)
+                if command[0] == "git":
+                    git_commands.append(command[1:])
+                    return
+                if command[1:] == ["update", "--workspace"]:
+                    return
+                target = command[command.index("--target-dir") + 1]
+                executable = Path(target) / "release" / "codex"
+                executable.parent.mkdir(parents=True)
+                executable.write_bytes(b"built codex")
+
+            with (
+                patch.dict(
+                    build.__globals__,
+                    BUILD=native,
+                    BINARY=binary,
+                    rust_cargo=lambda: "cargo",
+                    apply_patch=fake_apply_patch,
+                ),
+                patch("shutil.which", return_value="git"),
+                patch.dict(os.environ, {}, clear=True),
+                patch("subprocess.check_output", return_value="release-commit\n"),
+                patch("subprocess.run", side_effect=run_command),
+            ):
+                build()
+            self.assertEqual(len(patch_attempts), 2)
+            self.assertEqual(
+                git_commands,
+                [["-C", native / "source", "checkout", "--", *launcher["PATCHES"]]],
+            )
+
     def test_unknown_source_layout_is_rejected_before_patching(self):
         launcher = runpy.run_path(str(LAUNCHER))
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
-            first, second = launcher["PATCHES"]
+            first, second, *_ = launcher["PATCHES"]
             first_path = source / first
             first_path.parent.mkdir(parents=True)
             original = "\n".join(before for before, _ in launcher["PATCHES"][first])

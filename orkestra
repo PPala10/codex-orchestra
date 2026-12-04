@@ -8,10 +8,11 @@ import re
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
 
-from providers import list_models, run_task
+from providers import list_models, model_options, run_task
 
 
 PROVIDERS = ("codex", "antigravity")
+ROLES = ("reasoning", "execution", "debugging", "testing")
 ANALYSIS_MODEL = "gpt-6.2-astra"
 WRITING_MODEL = "gpt-6.2-sol"
 
@@ -33,6 +34,31 @@ def positive_number(value):
     return type(value) is int and value > 0
 
 
+def validate_model(selection, label):
+    require(selection.get("provider") in PROVIDERS, f"{label} için sağlayıcı geçersiz.")
+    model = selection.get("model")
+    require(
+        isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", model),
+        f"{label} için geçerli bir model kimliği gir.",
+    )
+    if "effort" in selection:
+        efforts = ("low", "medium", "high", "xhigh", "max")
+        if selection["provider"] == "codex":
+            efforts += ("none", "minimal", "ultra")
+        require(selection["effort"] in efforts, f"{label} için effort geçersiz.")
+
+
+def parse_role_models(raw):
+    assignments = json.loads(raw)
+    require(isinstance(assignments, dict), "Rol seçimleri bir JSON nesnesi olmalı.")
+    for role, selection in assignments.items():
+        require(role in ROLES, f"Bilinmeyen görev rolü. {role}")
+        require(isinstance(selection, dict), f"{role} için model seçimi bir nesne olmalı.")
+        require(selection.keys() <= {"provider", "model", "effort"}, f"{role} seçiminde bilinmeyen alan var.")
+        validate_model(selection, role)
+    return assignments
+
+
 def validate(data, plan_path):
     require(isinstance(data, dict), "Plan bir JSON nesnesi olmalı.")
     folder = data.get("workspace", ".")
@@ -52,20 +78,10 @@ def validate(data, plan_path):
         )
         require(task_id.lower() not in by_id, f"Tekrarlanan görev kimliği. {task_id}")
         by_id[task_id.lower()] = task_id
-        require(task.get("provider") in PROVIDERS, f"{task_id} için sağlayıcı geçersiz.")
-        model = task.get("model")
-        require(
-            isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", model),
-            f"{task_id} için geçerli bir model kimliği gir.",
-        )
+        validate_model(task, task_id)
         require(text_field(task.get("prompt")), f"{task_id} için görev açıklaması gerekli.")
         require(string_list(task.get("depends_on", [])), f"{task_id} için depends_on bir liste olmalı.")
         require(type(task.get("write", False)) is bool, f"{task_id} için write true veya false olmalı.")
-        if "effort" in task:
-            efforts = ("low", "medium", "high", "xhigh", "max")
-            if task["provider"] == "codex":
-                efforts += ("none", "minimal", "ultra")
-            require(task["effort"] in efforts, f"{task_id} için effort geçersiz.")
         files = task.get("files", [])
         require(string_list(files), f"{task_id} için files bir liste olmalı.")
         if task["provider"] == "antigravity":
@@ -107,18 +123,43 @@ def save_plan(path, data, replace=False):
             temporary.unlink(missing_ok=True)
 
 
-def draft_tasks(goal, workspace, model):
+def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=False, planner_effort=None):
+    role_instruction = ""
+    example = {"id": "inceleme", "prompt": "Görev açıklaması", "depends_on": [], "kind": "analysis", "write": False}
+    if role_models is not None:
+        example["role"] = "reasoning"
+        role_instruction = (
+            "Her göreve bir role alanı ekle. reasoning analiz ve planlama, execution uygulama "
+            "ve hata düzeltme, debugging hatanın nedenini teşhis etme, testing doğrulama içindir. "
+            "Yalnızca hedef için gereken aşamaları üret. Yerel testleri çalıştırmak için Codex gerekir. "
+            "Antigravity yalnızca plan modunda, kendisine verilen bilgilerle çalışır. "
+            "Seçimleri dikkate al, görevin yazma gereksinimini koru. Rol seçimleri: "
+            + json.dumps(role_models, ensure_ascii=False) + ". "
+        )
+    if antigravity_fallback:
+        example["fallback_eligible"] = False
+        role_instruction += (
+            "Her görev için fallback_eligible alanını varsayılan olarak false yaz. "
+            "Yalnızca görev, açıklamasındaki bilgiler ve depends_on çıktılarıyla bütünüyle "
+            "tamamlanabiliyorsa true yaz. Çalışma dizinine erişme, dosya okuma veya yazma, "
+            "komut ya da test çalıştırma gerektiren görevlerde bu alan false olmalı. "
+            "Gerekirse Codex önce yerel kanıtları toplasın, Antigravity'ye uygun bağımlı görev "
+            "bu çıktıları değerlendirsin. "
+        )
     instructions = (
         "Kullanıcının hedefi için çalışma dizinini gerektiği kadar incele. "
         "Dosyaları değiştirme ve görevleri yürütme. Kendi alt ajanlarını başlatma. "
         "Birbirine bağlı işleri depends_on ile sırala ve aynı dosyalara yazacak işleri ayır. "
         "Her açıklamaya kapsamı ve beklenen çıktıyı yaz. Yanıtın yalnızca şu yapıda JSON olsun: "
-        '{"tasks":[{"id":"inceleme","prompt":"Görev açıklaması","depends_on":[],"kind":"analysis","write":false}]}. '
+        f"{json.dumps({'tasks': [example]}, ensure_ascii=False)}. {role_instruction}"
         "Görevin kendisi proje dosyalarını değiştirecekse write true olsun. "
         "kind alanı analysis veya writing olsun. Kod yazımı, analiz ve karar gerektiriyorsa analysis kullan. "
         "Bu yanıt hazir_gorevler olarak işlenecek.\n\nHedef:\n" + goal
     )
-    response = run_task({"provider": "codex", "model": model}, workspace, instructions).strip()
+    planner = {"provider": "codex", "model": model}
+    if planner_effort:
+        planner["effort"] = planner_effort
+    response = run_task(planner, workspace, instructions).strip()
     if response.startswith("```") and response.endswith("```") and "\n" in response:
         response = response.partition("\n")[2][:-3]
     raw = json.loads(response)
@@ -126,15 +167,65 @@ def draft_tasks(goal, workspace, model):
     tasks = []
     for draft in raw["tasks"]:
         require(isinstance(draft, dict), "Codex geçersiz görev üretti.")
-        tasks.append({
+        task = {
             "id": draft.get("id"),
             "prompt": draft.get("prompt"),
             "depends_on": draft.get("depends_on", []),
             "provider": "codex",
             "model": WRITING_MODEL if draft.get("kind") == "writing" else model,
             "write": draft.get("write", False),
-        })
+        }
+        if role_models is not None:
+            role = draft.get("role")
+            require(role in ROLES, f"{task['id']} için Codex geçerli bir görev rolü üretmedi.")
+            task["role"] = role
+            task.update(role_models.get(role, {}))
+            require(
+                task["provider"] != "antigravity" or not task["write"],
+                f"{task['id']} yazma gerektiriyor. {role} rolü için Codex seç. Antigravity yalnızca plan modunda çalışır.",
+            )
+        if antigravity_fallback:
+            eligible = draft.get("fallback_eligible", False)
+            require(type(eligible) is bool, f"{task['id']} için fallback_eligible true veya false olmalı.")
+            task["fallback_eligible"] = eligible
+        tasks.append(task)
     return tasks
+
+
+def fallback_model(options, role):
+    sonnet = ("claude", "sonnet")
+    pro = ("gemini", "pro")
+    flash = ("gemini", "flash")
+    families = (flash, sonnet, pro) if role in ("testing", "execution") else (sonnet, pro, flash)
+    for family in (*families, ("claude",), ("gemini",)):
+        for option in options:
+            if all(part in option["model"].lower() for part in family):
+                return option
+    return options[0]
+
+
+def apply_antigravity_fallback(tasks, assignments=None):
+    # Roles the user assigned explicitly are never rerouted.
+    assigned = assignments or {}
+    candidates = [
+        task for task in tasks
+        if task["provider"] == "codex" and not task["write"] and task["fallback_eligible"]
+        and task.get("role") not in assigned
+    ]
+    if not candidates:
+        return
+    try:
+        options = model_options("antigravity")
+    except RuntimeError as exc:
+        print(f"Uyarı  Antigravity kataloğu kullanılamıyor. Mevcut atamalar korundu. {exc}", file=sys.stderr)
+        return
+    for task in candidates:
+        option = fallback_model(options, task["role"])
+        previous = task["model"]
+        task.update(provider="antigravity", model=option["model"])
+        if task.get("effort") not in option["efforts"]:
+            task.pop("effort", None)
+        print(f"{task['id']}  codex/{previous} → antigravity/{task['model']}", file=sys.stderr)
 
 
 def configure(tasks):
@@ -234,16 +325,23 @@ def main():
         if name == "plan":
             command.add_argument("goal", metavar="HEDEF")
             command.add_argument("--workspace", type=Path, default=Path.cwd())
-            command.add_argument("--model", default=ANALYSIS_MODEL)
+            command.add_argument("--model", default=None, help="Planı hazırlayan model. Varsayılan Reasoning rolü (Codex ise) veya " + ANALYSIS_MODEL + ".")
+            command.add_argument("--role-models", metavar="JSON", help="Rollere sağlayıcı, model ve effort ata.")
+            command.add_argument("--antigravity-fallback", action="store_true",
+                                 help="Yerel dosya ve komut gerektirmeyen Codex görevlerini Antigravity'ye ata.")
         if name == "run":
             command.add_argument("--dry-run", action="store_true", help="Model çağrısı yapmadan planı göster.")
             command.add_argument("-j", "--jobs", type=int, help="Aynı anda yürüyebilecek görev sayısı.")
     models = commands.add_parser("models", help="Sağlayıcının model kataloğunu göster.")
     models.add_argument("provider", choices=PROVIDERS)
+    models.add_argument("--json", action="store_true", help="Modelleri ve çaba seçeneklerini JSON olarak göster.")
     args = parser.parse_args()
 
     if args.command == "models":
-        print(list_models(args.provider).strip())
+        if args.json:
+            print(json.dumps(model_options(args.provider), ensure_ascii=False))
+        else:
+            print(list_models(args.provider).strip())
         return 0
 
     path = args.file.expanduser().resolve()
@@ -254,7 +352,16 @@ def main():
         require(workspace.is_dir(), f"Çalışma dizini bulunamadı. {workspace}")
         if args.command == "plan":
             require(text_field(args.goal), "Hedef boş olamaz.")
-            tasks = draft_tasks(args.goal, workspace, args.model)
+            assignments = parse_role_models(args.role_models) if args.role_models is not None else None
+            if args.antigravity_fallback and assignments is None:
+                assignments = {}
+            reasoning = (assignments or {}).get("reasoning", {})
+            use_reasoning = args.model is None and reasoning.get("provider") == "codex"
+            model = args.model or (reasoning["model"] if use_reasoning else ANALYSIS_MODEL)
+            tasks = draft_tasks(args.goal, workspace, model, assignments, args.antigravity_fallback,
+                                reasoning.get("effort") if use_reasoning else None)
+            if args.antigravity_fallback:
+                apply_antigravity_fallback(tasks, assignments)
         else:
             tasks = [
                 {"id": "incele", "provider": "codex", "model": ANALYSIS_MODEL,
@@ -286,7 +393,8 @@ def main():
         files = ", ".join(task.get("files", []))
         mode = "yazma" if task.get("write") else "okuma"
         effort = f" · {task['effort']}" if "effort" in task else ""
-        print(f"{task['id']}  [{task['provider']}/{task['model']} · {mode}{effort}]  bağımlılık {dependencies}")
+        role = f" · {task['role']}" if "role" in task else ""
+        print(f"{task['id']}  [{task['provider']}/{task['model']} · {mode}{effort}{role}]  bağımlılık {dependencies}")
         if files:
             print(f"  Antigravity girdileri  {files}")
     if args.dry_run:

@@ -15,7 +15,7 @@ GitHub’dan depoyu klonla ve aşağıdaki komutları klonun kök dizininde çal
 ./orkestra run plan.json -j 2
 ```
 
-`plan`, hedefinden görevler çıkarırken çalışma dizinini salt okunur olarak inceler. Varsayılan olarak geçerli dizini kullanır. Başka bir projeyi incelemek için `--workspace DİZİN` ekle. Planı varsayılan olarak `gpt-6.2-astra` hazırlar. Planlama modelini `--model MODEL` ile değiştirebilirsin. Hazır bir örnek plan için `./orkestra new ornek.json` komutu geçerli dizini temel alır. Her iki komut da yeni bir dosyaya yazar.
+`plan`, hedefinden görevler çıkarırken çalışma dizinini salt okunur olarak inceler. Varsayılan olarak geçerli dizini kullanır. Başka bir projeyi incelemek için `--workspace DİZİN` ekle. Planı varsayılan olarak `gpt-6.2-astra` hazırlar. Kayıtlı Reasoning rolü bir Codex modeliyse (`--role-models` ile) plan o model ve eforla hazırlanır. `--model MODEL` her ikisini de geçersiz kılar. Hazır bir örnek plan için `./orkestra new ornek.json` komutu geçerli dizini temel alır. Her iki komut da yeni bir dosyaya yazar.
 
 `configure` her görev için sağlayıcıyı ve model kimliğini düzenler. Enter mevcut seçimi korur. `--dry-run` görev eşlemesini, erişim modunu, bağımlılıkları ve Antigravity’ye verilecek dosyaları gösterir. `run` görev yanıtlarını ve JSON özeti planın yanındaki `.orkestra/runs/` dizinine kaydeder.
 
@@ -28,7 +28,15 @@ Terminalde `/orchestra` komutunu kullanmak için Codex CLI 0.173.0 tabanlı ayr�
 ./codex-orchestra
 ```
 
-Codex’te `/orchestra` yazınca beceri mesaj alanına eklenir. `/orchestra Bir plan hazırla` yazıp Enter’a basınca istek doğrudan gönderilir. `./codex-orchestra` varsayılan olarak Orkestra projesini açar. Başka bir çalışma dizini için `-C DİZİN` kullan. Becerinin o dizinde de bulunabilmesi için aşağıdaki genel kurulumu yapabilirsin. `./codex-orchestra` kendi Codex çalıştırılabilir dosyasını kullanır.
+Codex’te `/orchestra` yazıp Enter’a basınca doğrudan rol modelleri ekranı açılır. Ekranda Reasoning, Execution, Debugging ve Testing rolleri, Kaydet ile Plan oluştur, Planı önizle ve Planı çalıştır seçenekleri bulunur. Yukarı ve aşağı oklarla dolaş, Enter ile seç, Esc ile kapat. Panelin Rust kaynakları `native/` dizinindedir. `./codex-orchestra --build` bu dosyaları Codex kaynak ağacına kopyalar ve yamayı uygular. `./codex-orchestra` varsayılan olarak Orkestra projesini açar. Başka bir çalışma dizini için `-C DİZİN` kullanabilirsin.
+
+### Kalıcı rol modelleri
+
+`/orchestra` ekranında **Reasoning**, **Execution**, **Debugging** ve **Testing** rollerinden değiştirmek istediğini seç. Ardından sağlayıcıyı, modeli ve düşünme düzeyini seç. Kataloglar kurulu Codex ve Antigravity CLI’larından okunur. Antigravity hesabında sunulan Gemini ve Claude modelleri katalogda görünür. Dosyalara yazan Execution görevleri Codex CLI ile çalışır.
+
+**Kaydet** seçeneği rol atamalarını kullanıcı ayarlarına yazar. Kaydetmeden Plan oluştur, Planı önizle veya Planı çalıştır seçersen değişiklikler önce kaydedilir. Daha sonra aynı özel Codex sürümünün sohbet alanından verdiğin işlerde Orkestra, ilgili alt görevleri kayıtlı sağlayıcı, model ve eforla planlar ve yürütür. Ayarlar yeni oturumlara taşınır. Kapatmak için rol atamalarını kaldırıp tekrar kaydet.
+
+Codex’in **5 saatlik** kullanım kotasında %25’in altında kaldığında Orkestra, rol ataması **yapılmamış** uygun inceleme görevlerini Antigravity’ye yönlendirir. Sen bir role model atadıysan o rolün görevleri hiçbir zaman başka modele kaydırılmaz. Seçim hesabın kataloğuna bağlıdır. Analiz ve teşhiste Claude Sonnet, hafif doğrulamada Gemini Flash önceliklidir. Proje dizinine erişmesi veya yerel bir komut çalıştırması gereken görevler Codex’te kalır. Kullanım verisi güncel olduğunda eşik uygulanır.
 
 ## Codex içinden
 

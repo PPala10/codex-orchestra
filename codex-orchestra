@@ -20,7 +20,7 @@ PATCHES = {
         ("    Skills,\n", "    Skills,\n    Orchestra,\n"),
         (
             "            SlashCommand::Skills =>",
-            '            SlashCommand::Orchestra => "plan and run tasks with Orchestra",\n'
+            '            SlashCommand::Orchestra => "open the Orchestra panel to plan and run tasks",\n'
             "            SlashCommand::Skills =>",
         ),
         (
@@ -51,14 +51,16 @@ PATCHES = {
         (
             "            SlashCommand::Skills => {",
             """            SlashCommand::Orchestra => {
-                self.insert_str("$orchestra ");
+                self.open_orchestra_panel(/*request*/ None);
             }
             SlashCommand::Skills => {""",
         ),
         (
             "            SlashCommand::Plan if !trimmed.is_empty() => {",
             """            SlashCommand::Orchestra => {
-                let mut message = self.prepared_inline_user_message(
+                // Consume the staged submission so attachments do not leak into the next turn;
+                // the panel carries the request text into the selected flow.
+                let message = self.prepared_inline_user_message(
                     args,
                     text_elements,
                     local_images,
@@ -66,16 +68,7 @@ PATCHES = {
                     mention_bindings,
                     source,
                 );
-                const ORCHESTRA_PREFIX: &str = "$orchestra ";
-                message.text.insert_str(0, ORCHESTRA_PREFIX);
-                for element in &mut message.text_elements {
-                    element.byte_range.start += ORCHESTRA_PREFIX.len();
-                    element.byte_range.end += ORCHESTRA_PREFIX.len();
-                }
-                self.submit_user_message_with_shell_escape_policy(
-                    message,
-                    ShellEscapePolicy::Disallow,
-                );
+                self.open_orchestra_panel(Some(message.text));
             }
             SlashCommand::Plan if !trimmed.is_empty() => {""",
         ),
@@ -85,6 +78,51 @@ PATCHES = {
             "            | SlashCommand::Import",
         ),
     ),
+    "codex-rs/tui/src/chatwidget/input_submission.rs": (
+        (
+            "        let op = AppCommand::user_turn(",
+            """        if render_in_history && source == UserMessageSource::Prompt && reply_text.is_none() {
+            self.append_orchestra_profile(&text, &mut items);
+        }
+        let op = AppCommand::user_turn(""",
+        ),
+    ),
+    "codex-rs/tui/src/chatwidget.rs": (
+        ("mod review_popups;\n", "mod review_popups;\npub(crate) mod orchestra_panel;\n"),
+    ),
+    "codex-rs/tui/src/chatwidget/tests.rs": (
+        (
+            "mod review_mode;\n",
+            'mod review_mode;\n#[path = "tests/orchestra_panel_tests.rs"]\nmod orchestra_panel_tests;\n',
+        ),
+    ),
+    "codex-rs/tui/src/app_event.rs": (
+        (
+            "    /// Open the custom prompt option from the review popup.\n    OpenReviewCustomPrompt,\n",
+            "    /// Open the custom prompt option from the review popup.\n    OpenReviewCustomPrompt,\n\n"
+            "    /// Selection or cancellation from the `/orchestra` panel.\n"
+            "    OrchestraPanel(crate::chatwidget::orchestra_panel::OrchestraPanelEvent),\n",
+        ),
+    ),
+    "codex-rs/tui/src/app/event_dispatch.rs": (
+        (
+            "            AppEvent::OpenReviewCustomPrompt => {\n"
+            "                self.chat_widget.show_review_custom_prompt();\n"
+            "            }\n",
+            "            AppEvent::OpenReviewCustomPrompt => {\n"
+            "                self.chat_widget.show_review_custom_prompt();\n"
+            "            }\n"
+            "            AppEvent::OrchestraPanel(event) => {\n"
+            "                self.chat_widget.handle_orchestra_panel_event(event);\n"
+            "            }\n",
+        ),
+    ),
+}
+# Repository files copied into the Codex source tree, keyed by their upstream destination.
+NATIVE = ROOT / "native"
+NEW_FILES = {
+    "codex-rs/tui/src/chatwidget/orchestra_panel.rs": NATIVE / "orchestra_panel.rs",
+    "codex-rs/tui/src/chatwidget/tests/orchestra_panel_tests.rs": NATIVE / "orchestra_panel_tests.rs",
 }
 
 
@@ -102,7 +140,13 @@ def apply_patch(source):
             revised = revised.replace(before, after, 1)
         if revised != original:
             updates[path] = revised
+    for relative, origin in NEW_FILES.items():
+        target = source / relative
+        content = origin.read_text(encoding="utf-8")
+        if not target.exists() or target.read_text(encoding="utf-8") != content:
+            updates[target] = content
     for path, revised in updates.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(revised, encoding="utf-8")
 
 
@@ -140,11 +184,24 @@ def build():
         ).strip()
         if head != tagged:
             raise RuntimeError(f"Yerel Codex kaynak kodu {TAG} sürümüyle eşleşmiyor.")
-        apply_patch(source)
+        try:
+            apply_patch(source)
+        except RuntimeError:
+            # Reset patched upstream files if an older /orchestra patch is present.
+            subprocess.run([git, "-C", source, "checkout", "--", *PATCHES], check=True)
+            apply_patch(source)
         workspace = source / "codex-rs"
         cargo_env = os.environ.copy()
         # Match upstream's Git fetcher for nested native-library submodules.
         cargo_env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+        try:
+            ram_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        except (AttributeError, ValueError, OSError):
+            ram_bytes = 0
+        if 0 < ram_bytes <= 12 * 1024 ** 3:
+            # Avoid running multiple huge thin-LTO crates at once on 8 GB Macs
+            # (each crate still parallelizes internally via codegen-units=4).
+            cargo_env.setdefault("CARGO_BUILD_JOBS", "1")
         # Upstream release tags bump workspace versions without updating Cargo.lock.
         subprocess.run([cargo, "update", "--workspace"], cwd=workspace, env=cargo_env, check=True)
         target = BUILD / "target"

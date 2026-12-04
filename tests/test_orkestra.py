@@ -9,16 +9,19 @@ import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "orkestra"
 FAKE = '''#!/usr/bin/env python3
-import json, pathlib, sys
+import json, os, pathlib, sys
 args = sys.argv[1:]
 if args == ["models"]:
-    print("Gemini (gemini-test)")
+    print(os.environ.get("TEST_AGY_CATALOG", "Gemini (gemini-test)"))
     sys.exit(0)
 model = args[args.index("--model") + 1]
 if pathlib.Path(sys.argv[0]).name == "codex":
     prompt = sys.stdin.read()
     if "hazir_gorevler" in prompt:
-        output = json.dumps({"tasks": [{"id": "incele", "prompt": "Dosyaları incele"}]})
+        pathlib.Path("planner-prompt").write_text(prompt)
+        pathlib.Path("planner-args").write_text(json.dumps(args))
+        fixture = pathlib.Path("planner-result")
+        output = fixture.read_text() if fixture.exists() else json.dumps({"tasks": [{"id": "incele", "prompt": "Dosyaları incele"}]})
     elif "fail-me" in prompt:
         sys.exit(42)
     else:
@@ -123,3 +126,150 @@ class TerminalFlow(unittest.TestCase):
         self.assertEqual(dry_run.returncode, 0, dry_run.stderr)
         self.assertIn("gemini-test", dry_run.stdout)
         self.assertFalse((self.workspace / ".orkestra").exists())
+
+    def role_plan(self, assignments, tasks, *flags):
+        (self.workspace / "planner-result").write_text(json.dumps({"tasks": tasks}))
+        return self.invoke("plan", str(self.plan), "Repo incele", "--role-models", json.dumps(assignments), *flags)
+
+    def test_role_models_apply_to_matching_tasks_and_preview(self):
+        selected = {"provider": "antigravity", "model": "gemini-test", "effort": "high"}
+        result = self.role_plan({"debugging": selected}, [
+            {"id": "cause", "prompt": "Tanı koy", "role": "debugging"},
+            {"id": "fix", "prompt": "Düzelt", "role": "execution", "kind": "writing",
+             "depends_on": ["cause"], "write": True},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, second = json.loads(self.plan.read_text())["tasks"]
+        self.assertEqual({key: first[key] for key in selected}, selected)
+        self.assertEqual(first["role"], "debugging")
+        self.assertEqual((second["provider"], second["model"], second["depends_on"], second["write"]),
+                         ("codex", "gpt-6.2-sol", ["cause"], True))
+        for role in ("reasoning", "execution", "debugging", "testing"):
+            self.assertIn(role, (self.workspace / "planner-prompt").read_text())
+        preview = self.invoke("run", str(self.plan), "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("debugging", preview.stdout)
+        self.assertIn("high", preview.stdout)
+
+    def test_invalid_role_selection_never_calls_planner(self):
+        for selection in ([], {"unknown": {}}, {"testing": {}},
+                          {"testing": {"provider": "agy", "model": "gemini"}},
+                          {"testing": {"provider": "codex", "model": "bad model"}},
+                          {"testing": {"provider": "antigravity", "model": "gemini", "effort": "ultra"}},
+                          {"testing": {"provider": "codex", "model": "valid", "write": False}}):
+            with self.subTest(selection=selection):
+                result = self.role_plan(selection, [])
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("Hata", result.stderr)
+                self.assertFalse((self.workspace / "planner-prompt").exists())
+
+    def test_role_mode_rejects_missing_role_and_antigravity_writes(self):
+        selection = {"execution": {"provider": "antigravity", "model": "gemini-test"}}
+        for fields, message in (({}, "rol"), ({"role": "execution", "write": True}, "Antigravity")):
+            result = self.role_plan(selection, [{"id": "fix", "prompt": "Düzelt", **fields}])
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(message, result.stderr)
+            self.assertFalse(self.plan.exists())
+
+    def test_json_models_and_legacy_catalog(self):
+        result = self.invoke("models", "antigravity", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        option, = json.loads(result.stdout)
+        self.assertEqual(option["model"], "gemini-test")
+        self.assertIsInstance(option["efforts"], list)
+        self.assertEqual(self.invoke("models", "antigravity").stdout.strip(), "Gemini (gemini-test)")
+
+    def test_fallback_uses_catalog_by_role_and_keeps_writes_and_explicit_antigravity(self):
+        self.env["TEST_AGY_CATALOG"] = "Pro (gemini-3-pro)\nFlash (gemini-3-flash)\nSonnet (claude-sonnet-4)"
+        assignments = {
+            "reasoning": {"provider": "codex", "model": "astra", "effort": "ultra"},
+            "testing": {"provider": "codex", "model": "sol", "effort": "high"},
+            "debugging": {"provider": "antigravity", "model": "gemini-3-pro"},
+        }
+        drafts = [{"id": role, "role": role, "prompt": role, "fallback_eligible": True} for role in
+                  ("reasoning", "testing", "execution", "debugging")]
+        drafts.append({"id": "fix", "role": "execution", "prompt": "fix", "write": True,
+                       "depends_on": ["debugging"]})
+        result = self.role_plan(assignments, drafts, "--antigravity-fallback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tasks = json.loads(self.plan.read_text())["tasks"]
+        self.assertEqual([(task["provider"], task["model"]) for task in tasks], [
+            ("codex", "astra"), ("codex", "sol"),
+            ("antigravity", "gemini-3-flash"), ("antigravity", "gemini-3-pro"),
+            ("codex", "astra")])
+        self.assertEqual(tasks[0]["effort"], "ultra")
+        self.assertEqual(tasks[1]["effort"], "high")
+        self.assertEqual(tasks[-1]["depends_on"], ["debugging"])
+        self.assertTrue(all("files" not in task for task in tasks))
+        self.assertIn("gemini-3-flash", result.stderr)
+        self.assertNotIn("reasoning  codex", result.stderr)
+
+    def test_reasoning_role_selects_the_planner_model_and_effort(self):
+        selection = {"reasoning": {"provider": "codex", "model": "reason-test", "effort": "high"}}
+        result = self.role_plan(selection, [{"id": "t", "role": "reasoning", "prompt": "think"}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads((self.workspace / "planner-args").read_text())
+        self.assertEqual(args[args.index("--model") + 1], "reason-test")
+        self.assertIn('model_reasoning_effort="high"', args)
+
+    def test_explicit_model_beats_reasoning_role_and_antigravity_reasoning_uses_default(self):
+        selection = {"reasoning": {"provider": "codex", "model": "reason-test", "effort": "high"}}
+        result = self.role_plan(selection, [{"id": "t", "role": "reasoning", "prompt": "think"}],
+                                "--model", "explicit-test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads((self.workspace / "planner-args").read_text())
+        self.assertEqual(args[args.index("--model") + 1], "explicit-test")
+        self.assertNotIn('model_reasoning_effort="high"', args)
+        self.plan.unlink()
+        selection = {"reasoning": {"provider": "antigravity", "model": "gemini-test"}}
+        result = self.role_plan(selection, [{"id": "t", "role": "reasoning", "prompt": "think"}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads((self.workspace / "planner-args").read_text())
+        self.assertEqual(args[args.index("--model") + 1], "gpt-6.2-astra")
+
+    def test_fallback_reports_unavailable_catalog_and_preserves_choice(self):
+        self.env["TEST_AGY_CATALOG"] = ""
+        result = self.role_plan({"testing": {"provider": "codex", "model": "sol"}},
+                                [{"id": "think", "role": "reasoning", "prompt": "think", "fallback_eligible": True}],
+                                "--antigravity-fallback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Uyarı", result.stderr)
+        task, = json.loads(self.plan.read_text())["tasks"]
+        self.assertEqual((task["provider"], task["model"]), ("codex", "gpt-6.2-astra"))
+
+    def test_fallback_can_run_without_saved_roles_using_available_second_choices(self):
+        drafts = [{"id": "analyze", "role": "reasoning", "prompt": "analyze", "fallback_eligible": True},
+                  {"id": "test", "role": "testing", "prompt": "test", "fallback_eligible": True}]
+        (self.workspace / "planner-result").write_text(json.dumps({"tasks": drafts}))
+        for catalog, expected in (("Pro (gemini-3-pro)", "gemini-3-pro"),
+                                  ("Sonnet (claude-sonnet-4)", "claude-sonnet-4")):
+            with self.subTest(catalog=catalog):
+                self.env["TEST_AGY_CATALOG"] = catalog
+                result = self.invoke("plan", str(self.plan), "review", "--antigravity-fallback")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                tasks = json.loads(self.plan.read_text())["tasks"]
+                self.assertEqual([task["model"] for task in tasks], [expected, expected])
+                self.plan.unlink()
+
+    def test_fallback_keeps_workspace_inspection_and_local_tests_on_codex(self):
+        drafts = [
+            {"id": "inspect", "role": "debugging", "prompt": "Read project files"},
+            {"id": "test", "role": "testing", "prompt": "Run local tests", "fallback_eligible": False},
+            {"id": "review", "role": "testing", "prompt": "Review the test output", "depends_on": ["test"],
+             "fallback_eligible": True},
+        ]
+        result = self.role_plan({}, drafts, "--antigravity-fallback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        inspect, test, review = json.loads(self.plan.read_text())["tasks"]
+        self.assertEqual([task["provider"] for task in (inspect, test, review)],
+                         ["codex", "codex", "antigravity"])
+        self.assertEqual(review["depends_on"], ["test"])
+        self.assertNotIn("files", review)
+        self.assertIn("fallback_eligible", (self.workspace / "planner-prompt").read_text())
+
+    def test_fallback_rejects_malformed_eligibility(self):
+        result = self.role_plan({}, [{"id": "test", "role": "testing", "prompt": "Run tests",
+                                      "fallback_eligible": "false"}], "--antigravity-fallback")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("fallback_eligible", result.stderr)
+        self.assertFalse(self.plan.exists())
