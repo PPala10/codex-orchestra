@@ -2,11 +2,10 @@
 
 use super::*;
 use crate::chatwidget::orchestra_panel::ORCHESTRA_PANEL_VIEW_ID;
-use crate::chatwidget::orchestra_panel::OrchestraPanelAction;
 use crate::chatwidget::orchestra_panel::OrchestraPanelEvent;
 use pretty_assertions::assert_eq;
 
-const REQUEST: &str = "Bir plan hazırla";
+const REQUEST: &str = "Birincil kaynakları araştır";
 
 fn orchestra_events(
     events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
@@ -36,7 +35,14 @@ fn submitted_texts(operations: &mut tokio::sync::mpsc::UnboundedReceiver<Op>) ->
         .collect()
 }
 
-const ROLES: [&str; 4] = ["Reasoning", "Execution", "Debugging", "Testing"];
+const ROLES: [&str; 6] = [
+    "Reasoning",
+    "Execution",
+    "Debugging",
+    "Testing",
+    "Research",
+    "Image Generation",
+];
 
 fn panel_is_open(chat: &ChatWidget) -> bool {
     let popup = render_bottom_popup(chat, /*width*/ 100);
@@ -49,10 +55,8 @@ fn press_down(chat: &mut ChatWidget, times: usize) {
     }
 }
 
-/// Item positions on the role screen: four roles, Kaydet, then Draft, Preview, Run.
-const DRAFT_DOWNS: usize = 5;
-const PREVIEW_DOWNS: usize = 6;
-const RUN_DOWNS: usize = 7;
+/// Item positions on the role screen: six roles, then Kaydet.
+const SAVE_DOWNS: usize = 6;
 
 /// Type a command in the composer and press Enter once like a user.
 fn submit_composer_command(chat: &mut ChatWidget, text: &str) {
@@ -71,7 +75,7 @@ async fn chat_with_thread() -> (
 }
 
 #[tokio::test]
-async fn bare_orchestra_opens_role_screen_with_all_flows() {
+async fn bare_orchestra_opens_assignment_screen_without_workflow_actions() {
     let (mut chat, mut events, mut operations) = chat_with_thread().await;
     submit_composer_command(&mut chat, "/orchestra");
 
@@ -81,81 +85,43 @@ async fn bare_orchestra_opens_role_screen_with_all_flows() {
     assert!(popup.contains("› 1. Reasoning"), "{popup}");
     assert!(popup.contains("Atanmadı"), "{popup}");
     assert!(popup.contains("Kaydet"), "{popup}");
-    for action in OrchestraPanelAction::ALL {
-        assert!(popup.contains(action.title()), "{popup}");
-        assert!(popup.contains(action.description()), "{popup}");
-    }
+    assert!(popup.contains("Research"), "{popup}");
+    assert!(popup.contains("Image Generation"), "{popup}");
+    assert!(!popup.contains("Plan oluştur"), "{popup}");
+    assert!(!popup.contains("Planı önizle"), "{popup}");
+    assert!(!popup.contains("Planı çalıştır"), "{popup}");
     assert_eq!(chat.bottom_pane.composer_text(), "");
     assert!(orchestra_events(&mut events).is_empty());
     assert!(submitted_texts(&mut operations).is_empty());
 }
 
 #[tokio::test]
-async fn arrow_keys_move_the_highlight_between_roles_and_flows() {
+async fn arrow_keys_move_between_roles_and_save_only() {
     let (mut chat, _events, _operations) = chat_with_thread().await;
-    chat.open_orchestra_panel(/*request*/ None);
-
+    chat.open_orchestra_panel(None);
+    press_down(&mut chat, 5);
+    let popup = render_bottom_popup(&chat, 100);
+    assert!(popup.contains("› 6. Image Generation"), "{popup}");
     press_down(&mut chat, 1);
-    let popup = render_bottom_popup(&chat, /*width*/ 100);
-    assert!(popup.contains("› 2. Execution"), "{popup}");
-
-    press_down(&mut chat, DRAFT_DOWNS - 1);
-    let popup = render_bottom_popup(&chat, /*width*/ 100);
-    assert!(popup.contains("› 6. Plan oluştur"), "{popup}");
-
-    press_down(&mut chat, 2);
-    let popup = render_bottom_popup(&chat, /*width*/ 100);
-    assert!(popup.contains("› 8. Planı çalıştır"), "{popup}");
-
-    chat.handle_key_event(KeyEvent::from(KeyCode::Up));
-    let popup = render_bottom_popup(&chat, /*width*/ 100);
-    assert!(popup.contains("› 7. Planı önizle"), "{popup}");
-    assert!(!popup.contains("› 8. Planı çalıştır"), "{popup}");
+    let popup = render_bottom_popup(&chat, 100);
+    assert!(popup.contains("› 7. Kaydet"), "{popup}");
 }
 
 #[tokio::test]
-async fn enter_selects_the_highlighted_flow_and_submits_it() {
+async fn save_closes_panel_without_submitting_or_autostarting_work() {
     let (mut chat, mut events, mut operations) = chat_with_thread().await;
-    chat.open_orchestra_panel(/*request*/ None);
-    press_down(&mut chat, PREVIEW_DOWNS);
+    chat.open_orchestra_panel(None);
+    press_down(&mut chat, SAVE_DOWNS);
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-
     let selected = orchestra_events(&mut events);
     assert!(
-        matches!(
-            selected.as_slice(),
-            [OrchestraPanelEvent::Flow(OrchestraPanelAction::Preview, _)]
-        ),
+        matches!(selected.as_slice(), [OrchestraPanelEvent::Save(_)]),
         "{selected:?}"
     );
-    assert!(chat.no_modal_or_popup_active());
-
     for event in selected {
         chat.handle_orchestra_panel_event(event);
     }
-    assert_eq!(
-        submitted_texts(&mut operations),
-        vec![
-            "$orchestra Mevcut Orkestra planını önizle (orkestra run PLAN --dry-run).".to_string()
-        ]
-    );
-}
-
-#[tokio::test]
-async fn enter_on_a_flow_that_needs_a_goal_prefills_the_composer() {
-    let (mut chat, mut events, mut operations) = chat_with_thread().await;
-    chat.open_orchestra_panel(/*request*/ None);
-    press_down(&mut chat, DRAFT_DOWNS);
-    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-
-    for event in orchestra_events(&mut events) {
-        chat.handle_orchestra_panel_event(event);
-    }
     assert!(chat.no_modal_or_popup_active());
-    assert_eq!(
-        chat.bottom_pane.composer_text(),
-        "$orchestra Yeni bir Orkestra planı oluştur. Hedef: "
-    );
     assert!(submitted_texts(&mut operations).is_empty());
 }
 
@@ -182,56 +148,7 @@ async fn esc_closes_the_panel_and_returns_to_the_composer() {
 }
 
 #[tokio::test]
-async fn inline_request_opens_the_panel_and_is_used_by_the_selection() {
-    let (mut chat, mut events, mut operations) = chat_with_thread().await;
-    submit_composer_command(&mut chat, &format!("/orchestra {REQUEST}"));
-
-    let popup = render_bottom_popup(&chat, /*width*/ 100);
-    assert!(panel_is_open(&chat), "{popup}");
-    assert!(popup.contains(&format!("İstek: {REQUEST}")), "{popup}");
-    assert!(submitted_texts(&mut operations).is_empty());
-
-    press_down(&mut chat, DRAFT_DOWNS);
-    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-    let selected = orchestra_events(&mut events);
-    assert!(
-        matches!(
-            selected.as_slice(),
-            [OrchestraPanelEvent::Flow(OrchestraPanelAction::Draft, _)]
-        ),
-        "{selected:?}"
-    );
-    for event in selected {
-        chat.handle_orchestra_panel_event(event);
-    }
-    assert_eq!(
-        submitted_texts(&mut operations),
-        vec![format!(
-            "$orchestra Yeni bir Orkestra planı oluştur. Hedef: {REQUEST}"
-        )]
-    );
-    assert_eq!(chat.bottom_pane.composer_text(), "");
-}
-
-#[tokio::test]
-async fn inline_request_reaches_every_flow() {
-    let (mut chat, mut events, mut operations) = chat_with_thread().await;
-    chat.dispatch_command_with_args(SlashCommand::Orchestra, REQUEST.to_string(), Vec::new());
-    press_down(&mut chat, RUN_DOWNS);
-    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-    for event in orchestra_events(&mut events) {
-        chat.handle_orchestra_panel_event(event);
-    }
-    assert_eq!(
-        submitted_texts(&mut operations),
-        vec![format!(
-            "$orchestra Orkestra planını önizle ve çalıştır (orkestra run PLAN). İstek: {REQUEST}"
-        )]
-    );
-}
-
-#[tokio::test]
-async fn esc_with_an_inline_request_restores_it_to_the_composer() {
+async fn esc_with_an_inline_request_restores_plain_text_for_normal_submission() {
     let (mut chat, mut events, mut operations) = chat_with_thread().await;
     chat.dispatch_command_with_args(SlashCommand::Orchestra, REQUEST.to_string(), Vec::new());
     assert!(panel_is_open(&chat));
@@ -248,10 +165,7 @@ async fn esc_with_an_inline_request_restores_it_to_the_composer() {
         chat.handle_orchestra_panel_event(event);
     }
     assert!(chat.no_modal_or_popup_active());
-    assert_eq!(
-        chat.bottom_pane.composer_text(),
-        format!("/orchestra {REQUEST}")
-    );
+    assert_eq!(chat.bottom_pane.composer_text(), REQUEST);
     assert!(submitted_texts(&mut operations).is_empty());
 }
 
@@ -298,7 +212,7 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
     let models: Vec<CatalogModel> =
         serde_json::from_str(r#"[{"model":"example","efforts":["medium","high"]}]"#).unwrap();
     chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
-    for key in ['1', '3', '5'] {
+    for key in ['1', '3', '7'] {
         let next = press(&mut chat, key);
         chat.handle_orchestra_panel_event(next);
     }
@@ -308,44 +222,11 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
     );
     chat.open_orchestra_panel(None);
     assert!(render_bottom_popup(&chat, 100).contains("example"));
-    for key in ['1', '3', '5'] {
+    for key in ['1', '3', '7'] {
         let next = press(&mut chat, key);
         chat.handle_orchestra_panel_event(next);
     }
     assert_eq!(chat.orchestra_roles_json(), None);
-    assert!(submitted_texts(&mut operations).is_empty());
-}
-
-#[tokio::test]
-async fn choosing_a_flow_saves_unsaved_role_edits_first() {
-    use crate::chatwidget::orchestra_panel::{CatalogModel, OrchestraPanelEvent as E, Provider};
-    let (mut chat, mut events, mut operations) = chat_with_thread().await;
-    let mut press = |chat: &mut ChatWidget, key| {
-        chat.handle_key_event(KeyEvent::from(KeyCode::Char(key)));
-        orchestra_events(&mut events).pop().expect("picker event")
-    };
-    chat.open_orchestra_panel(None);
-    let E::Providers(draft, role) = press(&mut chat, '1') else {
-        panic!("expected role")
-    };
-    let models: Vec<CatalogModel> =
-        serde_json::from_str(r#"[{"model":"example","efforts":["medium","high"]}]"#).unwrap();
-    chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
-    for key in ['1', '3'] {
-        let next = press(&mut chat, key);
-        chat.handle_orchestra_panel_event(next);
-    }
-    assert_eq!(chat.orchestra_roles_json(), None);
-    let flow = press(&mut chat, '6');
-    chat.handle_orchestra_panel_event(flow);
-    assert_eq!(
-        chat.orchestra_roles_json().as_deref(),
-        Some(r#"{"reasoning":{"provider":"codex","model":"example","effort":"high"}}"#)
-    );
-    assert_eq!(
-        chat.bottom_pane.composer_text(),
-        "$orchestra Yeni bir Orkestra planı oluştur. Hedef: "
-    );
     assert!(submitted_texts(&mut operations).is_empty());
 }
 
@@ -374,9 +255,23 @@ async fn ordinary_prompt_includes_saved_profile_after_original_text() {
         .collect();
     assert_eq!(texts.len(), 2);
     assert_eq!(texts[0], "Testleri çalıştır");
-    assert!(texts[1].contains("Orkestra otomatik iş akışı"));
+    assert!(texts[1].contains("yalnızca yönlendirme"));
+    assert!(texts[1].contains("Orkestra planı veya iş akışı başlatmaz"));
     assert!(texts[1].contains(json));
-    assert!(!texts[1].contains("--antigravity-fallback"));
+}
+
+#[tokio::test]
+async fn image_generation_role_uses_snake_case_profile_key() {
+    let (chat, _events, _operations) = chat_with_thread().await;
+    std::fs::write(
+        chat.config.codex_home.join("orchestra-role-models.json"),
+        r#"{"image_generation":{"provider":"codex","model":"image-model"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        chat.orchestra_roles_json().as_deref(),
+        Some(r#"{"image_generation":{"provider":"codex","model":"image-model"}}"#)
+    );
 }
 
 #[tokio::test]

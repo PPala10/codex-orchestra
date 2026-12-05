@@ -1,5 +1,5 @@
 interface:
   display_name: "Orchestra"
-  short_description: "Codex ve Antigravity alt görevlerini yönet"
+  short_description: "Görevlere sağlayıcı, model ve efor ata"
 policy:
   allow_implicit_invocation: false

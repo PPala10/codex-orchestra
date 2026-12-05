@@ -28,15 +28,13 @@ Terminalde `/orchestra` komutunu kullanmak için Codex CLI 0.173.0 tabanlı ayr�
 ./codex-orchestra
 ```
 
-Codex’te `/orchestra` yazıp Enter’a basınca doğrudan rol modelleri ekranı açılır. Ekranda Reasoning, Execution, Debugging ve Testing rolleri, Kaydet ile Plan oluştur, Planı önizle ve Planı çalıştır seçenekleri bulunur. Yukarı ve aşağı oklarla dolaş, Enter ile seç, Esc ile kapat. Panelin Rust kaynakları `native/` dizinindedir. `./codex-orchestra --build` bu dosyaları Codex kaynak ağacına kopyalar ve yamayı uygular. `./codex-orchestra` varsayılan olarak Orkestra projesini açar. Başka bir çalışma dizini için `-C DİZİN` kullanabilirsin.
+Codex’te `/orchestra` yazıp Enter’a basınca rol modelleri ekranı açılır. Burada Reasoning, Execution, Debugging, Testing, Research ve Image Generation rolleri için model atayabilir ve seçimlerini kaydedebilirsin. Yukarı ve aşağı oklarla dolaş, Enter ile seç, Esc ile kapat. Panelin Rust kaynakları `native/` dizinindedir. `./codex-orchestra --build` bu dosyaları Codex kaynak ağacına kopyalar ve yamayı uygular. `./codex-orchestra` varsayılan olarak Orkestra projesini açar. Başka bir çalışma dizini için `-C DİZİN` kullanabilirsin.
 
 ### Kalıcı rol modelleri
 
-`/orchestra` ekranında **Reasoning**, **Execution**, **Debugging** ve **Testing** rollerinden değiştirmek istediğini seç. Ardından sağlayıcıyı, modeli ve düşünme düzeyini seç. Kataloglar kurulu Codex ve Antigravity CLI’larından okunur. Antigravity hesabında sunulan Gemini ve Claude modelleri katalogda görünür. Dosyalara yazan Execution görevleri Codex CLI ile çalışır.
+Değiştirmek istediğin rolü, ardından sağlayıcıyı, modeli ve düşünme düzeyini seç. Kataloglar kurulu Codex ve Antigravity CLI’larından okunur. Research rolü kaynak arama ve doğrulama içindir. Image Generation rolü, görsel üretme aracına erişimi olan bir oturuma atanır.
 
-**Kaydet** seçeneği rol atamalarını kullanıcı ayarlarına yazar. Kaydetmeden Plan oluştur, Planı önizle veya Planı çalıştır seçersen değişiklikler önce kaydedilir. Daha sonra aynı özel Codex sürümünün sohbet alanından verdiğin işlerde Orkestra, ilgili alt görevleri kayıtlı sağlayıcı, model ve eforla planlar ve yürütür. Ayarlar yeni oturumlara taşınır. Kapatmak için rol atamalarını kaldırıp tekrar kaydet.
-
-Codex’in **5 saatlik** kullanım kotasında %25’in altında kaldığında Orkestra, rol ataması **yapılmamış** uygun inceleme görevlerini Antigravity’ye yönlendirir. Sen bir role model atadıysan o rolün görevleri hiçbir zaman başka modele kaydırılmaz. Seçim hesabın kataloğuna bağlıdır. Analiz ve teşhiste Claude Sonnet, hafif doğrulamada Gemini Flash önceliklidir. Proje dizinine erişmesi veya yerel bir komut çalıştırması gereken görevler Codex’te kalır. Kullanım verisi güncel olduğunda eşik uygulanır.
+**Kaydet**, rol atamalarını kullanıcı ayarlarına yazar ve yeni oturumlara taşır. Sohbette iş istediğinde Codex kayıtlı seçimleri ilgili alt görevlere uygular. Bir rolün seçimini silmek için rolü aç, **Atamayı kaldır** ve ardından **Kaydet** seçeneklerini kullan. Herhangi bir görev için açıkça belirttiğin model, kayıtlı rol seçiminin önüne geçer.
 
 ## Codex içinden
 
@@ -46,7 +44,7 @@ Proje içindeki Orkestra becerisi `.agents/skills/orchestra/SKILL.md` dosyasınd
 codex -C "$PWD"
 ```
 
-Codex’te `/skills` menüsünden `orchestra` becerisini seç veya mesaj alanına `$orchestra /proje/dizini için öncelikli iyileştirmeleri çıkar` yaz. Açık Codex oturumu alt görevleri önerir ve her birine istediğin modeli atamana izin verir. Görevler, çalıştırmanı istediğinde başlar.
+Codex’te `/skills` menüsünden `orchestra` becerisini seç veya mesaj alanına `$orchestra Araştırma görevlerine gpt-6.2-sol ata` yaz. Beceri, görevler için sağlayıcı, model ve düşünme düzeyi atar. Kalıcı rol seçimlerini `/orchestra` panelinden kaydet.
 
 Beceriyi diğer projelerde de kullanmak için klonun kök dizininde aşağıdaki bağlantıyı oluştur. Komut, hedefte mevcut bir dosya, dizin veya bağlantı varsa durur. Ardından yeni bir Codex oturumu aç.
 
@@ -84,7 +82,7 @@ codex() {
 }
 ```
 
-`source ~/.zshrc` ile ayarı yükle. BIST Bot gibi çalışmak istediğin proje dizinine geç, `codex` veya `codex-orchestra` komutunu çalıştır ve Codex’in mesaj alanına `/orchestra` yaz. İlk sürümde komut `$orchestra` becerisini mesaj alanına ekler. Panel içeren bir derlemede Enter’a basınca Orkestra paneli açılır. Zsh işlevi etkileşimli terminaldeki `codex` çağrısını yönlendirir. Orkestra’nın alt süreçleri `PATH` üzerindeki `codex` çalıştırılabilir dosyasını kullanır.
+`source ~/.zshrc` ile ayarı yükle. BIST Bot gibi çalışmak istediğin proje dizinine geç, `codex` veya `codex-orchestra` komutunu çalıştır ve Codex’in mesaj alanına `/orchestra` yaz. Enter’a basınca rol modelleri paneli açılır. Zsh işlevi etkileşimli terminaldeki `codex` çağrısını yönlendirir. Orkestra’nın alt süreçleri `PATH` üzerindeki `codex` çalıştırılabilir dosyasını kullanır.
 
 ## Görev planı
 

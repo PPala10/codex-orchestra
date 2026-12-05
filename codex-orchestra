@@ -15,12 +15,17 @@ BUILD = ROOT / ".orkestra" / "native"
 BINARY = BUILD / "codex"
 TAG = "rust-v0.173.0"
 UPSTREAM = "https://github.com/openai/codex.git"
+SLASH_COMMAND_PATH = "codex-rs/tui/src/slash_command.rs"
+OLD_ORCHESTRA_DESCRIPTIONS = (
+    "open the Orchestra panel to plan and run tasks",
+    "plan and run tasks with Orchestra",
+)
 PATCHES = {
-    "codex-rs/tui/src/slash_command.rs": (
+    SLASH_COMMAND_PATH: (
         ("    Skills,\n", "    Skills,\n    Orchestra,\n"),
         (
             "            SlashCommand::Skills =>",
-            '            SlashCommand::Orchestra => "open the Orchestra panel to plan and run tasks",\n'
+            '            SlashCommand::Orchestra => "open the Orchestra panel to manage role assignments",\n'
             "            SlashCommand::Skills =>",
         ),
         (
@@ -132,6 +137,10 @@ def apply_patch(source):
         path = source / relative
         original = path.read_text(encoding="utf-8")
         revised = original
+        if relative == SLASH_COMMAND_PATH:
+            for description in OLD_ORCHESTRA_DESCRIPTIONS:
+                old_line = f'            SlashCommand::Orchestra => "{description}",\n'
+                revised = revised.replace(old_line, "", 1)
         for before, after in rules:
             if revised.count(after) == 1:
                 continue
@@ -164,6 +173,37 @@ def rust_cargo():
     )
 
 
+def lockfile_needs_refresh(lockfile):
+    if not lockfile.is_file():
+        return True
+    content = lockfile.read_text(encoding="utf-8")
+    release_version = TAG.removeprefix("rust-v")
+    return (
+        f'version = "{release_version}"' not in content
+        or 'name = "codex-cli"\nversion = "0.0.0"' in content
+    )
+
+
+def apply_fast_build_defaults(cargo_env):
+    # Match upstream's Git fetcher for nested native-library submodules.
+    cargo_env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+    # Disable whole-program ThinLTO and debug tables by default so local incremental
+    # rebuilds only recompile changed crates instead of re-optimizing the entire graph.
+    cargo_env.setdefault("CARGO_PROFILE_RELEASE_LTO", "off")
+    cargo_env.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
+    cargo_env.setdefault("CARGO_PROFILE_RELEASE_DEBUG", "0")
+    cargo_env.setdefault("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+    cargo_env.setdefault("CARGO_INCREMENTAL", "1")
+    try:
+        ram_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
+        ram_bytes = 0
+    if 0 < ram_bytes <= 12 * 1024 ** 3:
+        # Cap parallel rustc processes on <=12 GB Macs (1 when LTO is active, 2 otherwise).
+        low_mem_jobs = "2" if cargo_env.get("CARGO_PROFILE_RELEASE_LTO") in {"off", "false"} else "1"
+        cargo_env.setdefault("CARGO_BUILD_JOBS", low_mem_jobs)
+
+
 def build():
     cargo = rust_cargo()
     git = shutil.which("git")
@@ -192,18 +232,10 @@ def build():
             apply_patch(source)
         workspace = source / "codex-rs"
         cargo_env = os.environ.copy()
-        # Match upstream's Git fetcher for nested native-library submodules.
-        cargo_env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
-        try:
-            ram_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        except (AttributeError, ValueError, OSError):
-            ram_bytes = 0
-        if 0 < ram_bytes <= 12 * 1024 ** 3:
-            # Avoid running multiple huge thin-LTO crates at once on 8 GB Macs
-            # (each crate still parallelizes internally via codegen-units=4).
-            cargo_env.setdefault("CARGO_BUILD_JOBS", "1")
-        # Upstream release tags bump workspace versions without updating Cargo.lock.
-        subprocess.run([cargo, "update", "--workspace"], cwd=workspace, env=cargo_env, check=True)
+        apply_fast_build_defaults(cargo_env)
+        if lockfile_needs_refresh(workspace / "Cargo.lock"):
+            # Upstream release tags bump workspace versions without updating Cargo.lock.
+            subprocess.run([cargo, "update", "--workspace"], cwd=workspace, env=cargo_env, check=True)
         target = BUILD / "target"
         subprocess.run(
             [cargo, "build", "--locked", "--release", "--target-dir", target,

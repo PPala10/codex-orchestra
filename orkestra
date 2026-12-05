@@ -12,7 +12,8 @@ from providers import list_models, model_options, run_task
 
 
 PROVIDERS = ("codex", "antigravity")
-ROLES = ("reasoning", "execution", "debugging", "testing")
+TOOL_ROLES = ("research", "image_generation")
+ROLES = ("reasoning", "execution", "debugging", "testing", *TOOL_ROLES)
 ANALYSIS_MODEL = "gpt-6.2-astra"
 WRITING_MODEL = "gpt-6.2-sol"
 
@@ -134,7 +135,8 @@ def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=F
         example["role"] = "reasoning"
         role_instruction = (
             "Her göreve bir role alanı ekle. reasoning analiz ve planlama, execution uygulama "
-            "ve hata düzeltme, debugging hatanın nedenini teşhis etme, testing doğrulama içindir. "
+            "ve hata düzeltme, debugging hatanın nedenini teşhis etme, testing doğrulama, "
+            "research dış kaynak araştırması, image_generation görsel üretimi içindir. "
             "Yalnızca hedef için gereken aşamaları üret. Yerel testleri çalıştırmak için Codex gerekir. "
             "Antigravity yalnızca plan modunda, kendisine verilen bilgilerle çalışır. "
             "Seçimleri dikkate al, görevin yazma gereksinimini koru. Rol seçimleri: "
@@ -147,6 +149,7 @@ def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=F
             "Yalnızca görev, açıklamasındaki bilgiler ve depends_on çıktılarıyla bütünüyle "
             "tamamlanabiliyorsa true yaz. Çalışma dizinine erişme, dosya okuma veya yazma, "
             "komut ya da test çalıştırma gerektiren görevlerde bu alan false olmalı. "
+            "research ve image_generation rollerinde de false olmalı. "
             "Gerekirse Codex önce yerel kanıtları toplasın, Antigravity'ye uygun bağımlı görev "
             "bu çıktıları değerlendirsin. "
         )
@@ -214,7 +217,7 @@ def apply_antigravity_fallback(tasks, assignments=None):
     candidates = [
         task for task in tasks
         if task["provider"] == "codex" and not task["write"] and task["fallback_eligible"]
-        and task.get("role") not in assigned
+        and task.get("role") not in assigned and task.get("role") not in TOOL_ROLES
     ]
     if not candidates:
         return

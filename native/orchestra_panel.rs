@@ -1,10 +1,7 @@
 //! Orkestra panel opened by `/orchestra`.
 //!
-//! `/orchestra` opens the role-model screen directly: Reasoning, Execution, Debugging and Testing
-//! each get a provider, model and effort, and **Kaydet** persists them for every later task.
-//! The plan, preview and run flows sit below the roles on the same screen. The panel reuses the
-//! shared list-selection view, so Up/Down, Enter and Esc behave like the other Codex pickers.
-//! Planning, preview, and execution are submitted to the `orchestra` skill.
+//! `/orchestra` opens the role-model screen. **Kaydet** persists each role’s provider, model,
+//! and effort. The panel uses the same navigation as the other Codex pickers.
 
 use super::*;
 use crate::bottom_pane::popup_consts::standard_popup_hint_line;
@@ -12,92 +9,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
-pub(crate) const ORCHESTRA_SKILL_PREFIX: &str = "$orchestra ";
 pub(crate) const ORCHESTRA_PANEL_VIEW_ID: &str = "orchestra-panel";
 pub(crate) const ORCHESTRA_PANEL_TITLE: &str = "Orkestra";
 const ORCHESTRA_PANEL_SUBTITLE: &str =
-    "Rollere model ve efor ata, Kaydet ile sakla; kayıtlı seçimler sonraki işlerde geçerlidir.";
-
-/// One Orkestra workflow offered by the panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OrchestraPanelAction {
-    /// `orkestra plan`: split a goal into tasks and write a new plan.
-    Draft,
-    /// `orkestra run PLAN --dry-run`: show task IDs, models and dependencies.
-    Preview,
-    /// `orkestra run PLAN`: preview, then execute the plan.
-    Run,
-}
-
-impl OrchestraPanelAction {
-    pub(crate) const ALL: [Self; 3] = [Self::Draft, Self::Preview, Self::Run];
-
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            Self::Draft => "Plan oluştur",
-            Self::Preview => "Planı önizle",
-            Self::Run => "Planı çalıştır",
-        }
-    }
-
-    pub(crate) fn description(self) -> &'static str {
-        match self {
-            Self::Draft => "Hedefi alt görevlere böl, yeni plan dosyası yaz",
-            Self::Preview => "Görevleri, modelleri ve bağımlılıkları göster (--dry-run)",
-            Self::Run => "Planı önizle, ardından orkestra run ile yürüt",
-        }
-    }
-
-    fn instruction(self) -> &'static str {
-        match self {
-            Self::Draft => "Yeni bir Orkestra planı oluştur.",
-            Self::Preview => "Mevcut Orkestra planını önizle (orkestra run PLAN --dry-run).",
-            Self::Run => "Orkestra planını önizle ve çalıştır (orkestra run PLAN).",
-        }
-    }
-
-    fn request_label(self) -> &'static str {
-        match self {
-            Self::Draft => "Hedef:",
-            Self::Preview | Self::Run => "İstek:",
-        }
-    }
-
-    /// Whether the flow cannot start without user text (a goal or assignments).
-    pub(crate) fn needs_request(self) -> bool {
-        matches!(self, Self::Draft)
-    }
-
-    /// The `$orchestra` message for this flow.
-    ///
-    /// Without a request, flows that need one end with their label and a trailing space so the
-    /// user can keep typing in the composer.
-    pub(crate) fn message(self, request: Option<&str>) -> String {
-        let instruction = self.instruction();
-        let label = self.request_label();
-        match request.map(str::trim).filter(|request| !request.is_empty()) {
-            Some(request) => format!("{ORCHESTRA_SKILL_PREFIX}{instruction} {label} {request}"),
-            None if self.needs_request() => {
-                format!("{ORCHESTRA_SKILL_PREFIX}{instruction} {label} ")
-            }
-            None => format!("{ORCHESTRA_SKILL_PREFIX}{instruction}"),
-        }
-    }
-}
+    "Rollere model ve efor ata; Kaydet ile sonraki isteklerde yönlendirme olarak kullan.";
 
 /// Outcome of the Orkestra panel, routed back to the chat widget through the app event loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OrchestraPanelEvent {
-    Select {
-        action: OrchestraPanelAction,
-        request: Option<String>,
-    },
     Cancel {
         request: Option<String>,
     },
     Roles(RoleDraft),
-    /// A flow chosen from the role screen. Unsaved role edits are persisted first.
-    Flow(OrchestraPanelAction, RoleDraft),
     Providers(RoleDraft, Role),
     Load(RoleDraft, Role, Provider),
     Loaded(
@@ -119,6 +42,22 @@ pub(crate) enum Role {
     Execution,
     Debugging,
     Testing,
+    Research,
+    #[serde(rename = "image_generation")]
+    ImageGeneration,
+}
+
+impl Role {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reasoning => "Reasoning",
+            Self::Execution => "Execution",
+            Self::Debugging => "Debugging",
+            Self::Testing => "Testing",
+            Self::Research => "Research",
+            Self::ImageGeneration => "Image Generation",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,25 +245,21 @@ impl ChatWidget {
         let Some(roles) = self.orchestra_roles_json() else {
             return;
         };
-        let flag = if self.orchestra_prefers_antigravity() {
-            "\n--antigravity-fallback"
+        let quota_guidance = if self.orchestra_prefers_antigravity() {
+            "\nCodex’in 5 saatlik kotası düşük. Ataması olmayan ve yerel araç veya çalışma dizini \
+             gerektirmeyen inceleme görevlerinde uygun bir Antigravity modeli tercih et."
         } else {
             ""
         };
         items.push(UserInput::Text {
-            text: format!("Orkestra otomatik iş akışı\n$orchestra becerisini kullan. Önceki kullanıcı isteğini bu rol atamalarıyla yürüt.\nRol atamaları: {roles}{flag}"),
+            text: format!(
+                "Orkestra rol atamaları (yalnızca yönlendirme): {roles}\n\
+                 Alt görevleri devrederken ilgili sağlayıcı, model ve eforu kullan. Bu seçimler \
+                 kendi başına Orkestra planı veya iş akışı başlatmaz. Research için kaynak erişimi, \
+                 Image Generation için görsel üretme aracı gerekir.{quota_guidance}"
+            ),
             text_elements: Vec::new(),
         });
-        if let Some(skill) = self
-            .bottom_pane
-            .skills()
-            .and_then(|skills| skills.iter().find(|s| s.name == "orchestra"))
-        {
-            items.push(UserInput::Skill {
-                name: skill.name.clone(),
-                path: std::path::PathBuf::from(skill.path.as_str()),
-            });
-        }
     }
 
     fn save_orchestra_roles(&self, roles: &Assignments) -> std::io::Result<()> {
@@ -344,6 +279,8 @@ impl ChatWidget {
             Role::Execution,
             Role::Debugging,
             Role::Testing,
+            Role::Research,
+            Role::ImageGeneration,
         ] {
             let description = draft
                 .roles
@@ -354,7 +291,7 @@ impl ChatWidget {
                 })
                 .unwrap_or_else(|| "Atanmadı".into());
             items.push(event_row(
-                format!("{role:?}"),
+                role.label(),
                 Some(description),
                 E::Providers(draft.clone(), role),
             ));
@@ -364,13 +301,6 @@ impl ChatWidget {
             Some("Seçimleri kaydet; sonraki tüm işlerde kullanılır".into()),
             E::Save(draft.clone()),
         ));
-        for action in OrchestraPanelAction::ALL {
-            items.push(event_row(
-                action.title(),
-                Some(action.description().into()),
-                E::Flow(action, draft.clone()),
-            ));
-        }
         let subtitle = notice.unwrap_or_else(|| match &draft.request {
             Some(request) => format!("İstek: {request}"),
             None => ORCHESTRA_PANEL_SUBTITLE.to_string(),
@@ -403,7 +333,7 @@ impl ChatWidget {
             })
             .collect();
         picker(
-            format!("{role:?} · {}", provider.label()),
+            format!("{} · {}", role.label(), provider.label()),
             "Model seç.".into(),
             items,
             E::Providers(draft, role),
@@ -427,24 +357,9 @@ impl ChatWidget {
         self.request_redraw();
     }
 
-    /// Apply the panel outcome: submit the flow, prefill the composer, or restore the request.
+    /// Apply assignment changes and restore any inline prompt to the composer.
     pub(crate) fn handle_orchestra_panel_event(&mut self, event: OrchestraPanelEvent) {
         match event {
-            OrchestraPanelEvent::Flow(action, draft) => {
-                let saved = self.read_orchestra_roles().unwrap_or_default();
-                if saved != draft.roles {
-                    if let Err(e) = self.save_orchestra_roles(&draft.roles) {
-                        self.role_picker(draft, Some(format!("Kaydedilemedi: {e}")));
-                        self.request_redraw();
-                        return;
-                    }
-                    self.add_info_message("Orkestra rol modelleri kaydedildi.".into(), None);
-                }
-                self.handle_orchestra_panel_event(OrchestraPanelEvent::Select {
-                    action,
-                    request: draft.request,
-                });
-            }
             OrchestraPanelEvent::Roles(draft) => self.role_picker(draft, None),
             OrchestraPanelEvent::Providers(draft, role) => {
                 use OrchestraPanelEvent as E;
@@ -467,7 +382,7 @@ impl ChatWidget {
                     items.push(event_row("Atamayı kaldır", None, E::Roles(cleared)));
                 }
                 self.bottom_pane.show_selection_view(picker(
-                    format!("{role:?}"),
+                    role.label().to_string(),
                     "Sağlayıcı seç.".into(),
                     items,
                     E::Roles(draft),
@@ -479,7 +394,7 @@ impl ChatWidget {
                 let view = LoadingView(Arc::downgrade(&lifetime));
                 let back = E::Providers(draft.clone(), role);
                 let mut params = picker(
-                    format!("{role:?} · {}", provider.label()),
+                    format!("{} · {}", role.label(), provider.label()),
                     "Modeller yükleniyor…".into(),
                     vec![],
                     back.clone(),
@@ -546,7 +461,7 @@ impl ChatWidget {
                     })
                     .collect();
                 self.bottom_pane.show_selection_view(picker(
-                    format!("{role:?} · {}", model.model),
+                    format!("{} · {}", role.label(), model.model),
                     "Efor seç.".into(),
                     items,
                     E::Models(draft, role, provider, models),
@@ -567,27 +482,12 @@ impl ChatWidget {
                     });
                 }
             }
-            OrchestraPanelEvent::Select { action, request } => {
-                let request = normalized_request(request);
-                let text = action.message(request.as_deref());
-                if request.is_none() && action.needs_request() {
-                    self.insert_str(&text);
-                } else {
-                    self.submit_user_message_with_shell_escape_policy(
-                        text.into(),
-                        ShellEscapePolicy::Disallow,
-                    );
-                }
-            }
             OrchestraPanelEvent::Cancel { request } => {
                 if let Some(request) = normalized_request(request)
                     && self.bottom_pane.composer_text().is_empty()
                 {
-                    self.bottom_pane.set_composer_text(
-                        format!("/orchestra {request}"),
-                        Vec::new(),
-                        Vec::new(),
-                    );
+                    self.bottom_pane
+                        .set_composer_text(request, Vec::new(), Vec::new());
                 }
             }
         }

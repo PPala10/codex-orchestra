@@ -56,6 +56,49 @@ class NativeLauncherTests(unittest.TestCase):
                 build()
             self.assertEqual(binary.read_bytes(), b"built codex")
 
+    def test_build_skips_workspace_update_when_lockfile_already_synced_and_sets_fast_defaults(self):
+        build = runpy.run_path(str(LAUNCHER))["build"]
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory)
+            workspace = native / "source" / "codex-rs"
+            workspace.mkdir(parents=True)
+            lockfile = workspace / "Cargo.lock"
+            lockfile.write_text('[[package]]\nname = "codex-cli"\nversion = "0.173.0"\n')
+            binary = native / "codex"
+            commands = []
+            captured_env = {}
+
+            def run_cargo(command, *, cwd=None, check, env=None):
+                self.assertTrue(check)
+                commands.append(command[1:])
+                captured_env.update(env or {})
+                target = command[command.index("--target-dir") + 1]
+                executable = Path(target) / "release" / "codex"
+                executable.parent.mkdir(parents=True)
+                executable.write_bytes(b"fast built codex")
+
+            with (
+                patch.dict(
+                    build.__globals__,
+                    BUILD=native,
+                    BINARY=binary,
+                    rust_cargo=lambda: "cargo",
+                    apply_patch=lambda source: None,
+                ),
+                patch("shutil.which", return_value="git"),
+                patch.dict(os.environ, {}, clear=True),
+                patch("subprocess.check_output", return_value="release-commit\n"),
+                patch("subprocess.run", side_effect=run_cargo),
+            ):
+                build()
+            self.assertNotIn(["update", "--workspace"], commands)
+            self.assertEqual(captured_env.get("CARGO_PROFILE_RELEASE_LTO"), "off")
+            self.assertEqual(captured_env.get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS"), "16")
+            self.assertEqual(captured_env.get("CARGO_PROFILE_RELEASE_DEBUG"), "0")
+            self.assertEqual(captured_env.get("CARGO_PROFILE_RELEASE_STRIP"), "symbols")
+            self.assertEqual(captured_env.get("CARGO_INCREMENTAL"), "1")
+            self.assertEqual(binary.read_bytes(), b"fast built codex")
+
     def test_build_diagnostic_identifies_missing_rust(self):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(
@@ -95,6 +138,26 @@ class NativeLauncherTests(unittest.TestCase):
             launcher["apply_patch"](source)
             for relative in launcher["PATCHES"]:
                 self.assertEqual((source / relative).read_text(), patched[relative])
+
+    def test_patch_upgrades_the_existing_slash_description(self):
+        launcher = runpy.run_path(str(LAUNCHER))
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            for relative, rules in launcher["PATCHES"].items():
+                path = source / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("\n".join(before for before, _ in rules))
+            launcher["apply_patch"](source)
+
+            path = source / launcher["SLASH_COMMAND_PATH"]
+            patched = path.read_text()
+            old_description = launcher["OLD_ORCHESTRA_DESCRIPTIONS"][0]
+            path.write_text(patched.replace(
+                "open the Orchestra panel to manage role assignments", old_description,
+            ))
+            launcher["apply_patch"](source)
+
+            self.assertEqual(path.read_text(), patched)
 
     def test_build_resets_only_patched_files_when_replacing_older_patch(self):
         launcher = runpy.run_path(str(LAUNCHER))

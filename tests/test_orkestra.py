@@ -163,6 +163,34 @@ class TerminalFlow(unittest.TestCase):
                 self.assertIn("Hata", result.stderr)
                 self.assertFalse((self.workspace / "planner-prompt").exists())
 
+    def test_role_models_accept_research_and_image_generation(self):
+        assignments = {
+            "research": {"provider": "codex", "model": "research-test", "effort": "high"},
+            "image_generation": {"provider": "codex", "model": "image-test"},
+        }
+        result = self.role_plan(assignments, [
+            {"id": "sources", "role": "research", "prompt": "Kaynakları araştır"},
+            {"id": "illustration", "role": "image_generation", "prompt": "Bir görsel üret"},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tasks = json.loads(self.plan.read_text())["tasks"]
+        self.assertEqual([(task["role"], task["provider"], task["model"], task.get("effort")) for task in tasks], [
+            ("research", "codex", "research-test", "high"),
+            ("image_generation", "codex", "image-test", None),
+        ])
+
+    def test_fallback_keeps_unassigned_research_and_image_generation_on_codex(self):
+        result = self.role_plan({}, [
+            {"id": "sources", "role": "research", "prompt": "Find sources", "fallback_eligible": True},
+            {"id": "illustration", "role": "image_generation", "prompt": "Generate an image",
+             "fallback_eligible": True},
+        ], "--antigravity-fallback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tasks = json.loads(self.plan.read_text())["tasks"]
+        self.assertEqual([(task["provider"], task["model"]) for task in tasks], [
+            ("codex", "gpt-6.2-astra"), ("codex", "gpt-6.2-astra"),
+        ])
+
     def test_role_mode_rejects_missing_role_and_antigravity_writes(self):
         selection = {"execution": {"provider": "antigravity", "model": "gemini-test"}}
         for fields, message in (({}, "rol"), ({"role": "execution", "write": True}, "Antigravity")):

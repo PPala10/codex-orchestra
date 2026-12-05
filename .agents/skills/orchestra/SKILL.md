@@ -1,15 +1,23 @@
 ---
 name: orchestra
-description: Use for Orkestra automatic task routing, or when the user explicitly asks to plan, assign models to, preview, or run a Codex and Antigravity orchestration workflow.
+description: Use when the user explicitly selects Orchestra to assign providers, models, or reasoning effort to tasks, or when the terminal supplies saved Orkestra role assignments.
 ---
 
 # Orchestra
 
-Resolve the path of this `SKILL.md`, following symlinks. The launcher is `orkestra` in the checkout root, three directories above the skill directory. Use the quoted absolute launcher path in the commands below and run them from the user's working directory. The README beside the launcher documents the plan schema. Pass the plan path as one quoted argument.
+Apply model assignments to tasks in the current conversation. Keep the original request and its scope. For a standalone assignment request, report the assignments and stop. For saved assignments attached to a work request, pass them to the session's normal delegation tools when that work calls for delegation. This skill never creates or previews a plan or launches the Orkestra plan runner.
 
-- **Automatic routing.** When the terminal includes an `Orkestra otomatik iş akışı` context with saved role assignments, use the original user message as the goal. For a request to carry out work, choose a fresh `orchestra-plan.json` in the current directory and run `orkestra plan PLAN GOAL --role-models JSON`. Pass the goal and the exact role JSON as separate literal arguments. Include `--antigravity-fallback` when the terminal context provides that flag. Run `orkestra run PLAN --dry-run`, check that the plan matches the requested work, then run `orkestra run PLAN` under the session's permissions. The saved profile is the user's standing request to apply these role assignments to their work. If the user requests a preview or the session is in Plan Mode, stop after previewing. Answer conversational questions directly. Report the actual models, outcomes, and results directory. Surface provider errors and keep the requested scope.
-- **Draft.** Use the current Codex conversation to split the goal into tasks and write a new `orchestra-plan.json` in the current directory unless the user gives a different destination. Choose a fresh name if the file exists. Set `workspace` to the requested project, defaulting to the current directory. Give each task a stable ID, concrete scope, expected output, and any dependencies. Apply the user's model selections. For unassigned tasks, use Codex and the user's model conventions. Run `orkestra run PLAN --dry-run` and show the task IDs, assigned models, and the plan path so the user can change individual assignments.
-- **Assign.** Update the requested tasks in the existing plan, keeping their IDs, scope, and dependency order. Accept provider and exact model slug. Use `orkestra models codex` or `orkestra models antigravity` when the user requests choices or the slug needs resolving. Antigravity handles review and analysis. Keep project edits on Codex, using `write: true` for an edit task. Antigravity receives the files named in its task and the responses of its dependencies. Include only inputs scoped for that handoff. Preview the updated plan.
-- **Run.** When the user asks to execute, preview with `orkestra run PLAN --dry-run`, then run the selected plan with `orkestra run PLAN`. Report task outcomes and the printed results directory. If a provider is unavailable, report its error and preserve the chosen model. If the CLI cannot run under the session's permissions, give the exact terminal command for the saved plan.
+| Role | Work |
+| --- | --- |
+| `reasoning` | Analysis, ideation, and evaluating options |
+| `execution` | Implementation, editing, and other hands-on work |
+| `debugging` | Diagnosing bugs and failures |
+| `testing` | Running tests and verifying behavior |
+| `research` | Finding, checking, and synthesizing sources |
+| `image_generation` | Creating or editing images with an image-generation tool |
 
-A request to draft or assign models ends with the preview. If the user opens the skill without a goal or plan, ask whether to draft a plan or open an existing one.
+Use only the roles relevant to the request. A task-specific selection overrides its saved role selection. Honor the specified provider, exact model, and effort. For unassigned roles, follow the session's model conventions. If the terminal indicates low Codex quota, prefer Antigravity only for compatible unassigned review tasks.
+
+Check that the selected provider has the tools the task requires. Research that needs external sources requires source access, and image generation requires an image-generation tool. Keep project edits on Codex. If the selected provider, model, effort, or tool is unavailable, report the limitation and keep the recorded assignment.
+
+When the user explicitly asks to change model assignments in an existing file, edit only the requested assignments. When the user asks to see available models, resolve this skill's real path and use the checkout's `orkestra models codex` or `orkestra models antigravity`. If the skill opens without a request or saved assignments, ask which task or role they want to assign.
