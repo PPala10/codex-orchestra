@@ -1,0 +1,27 @@
+---
+name: opencode-delegation
+description: Use when running in Codex or Antigravity (agy) and the user or an active Orchestra execution assignment asks to delegate an implementation or editing task to a specific OpenCode model through opencode run.
+---
+
+# Delegate execution tasks to OpenCode
+
+Use the official OpenCode CLI (`opencode run`) as a scoped execution subagent from either **Codex** or **Antigravity (`agy`)**. An explicit OpenCode request, invocation of this skill, or an active Orchestra `execution` role assignment targeting `opencode` authorizes the stated delegation within the supplied scope. Keep provider credentials in OpenCode's native configuration.
+
+1. Define the scoped implementation task (`execution`), target workspace path, files to modify, and expected verification or output summary. Exclude unrelated secrets and data.
+2. Locate `opencode` on `PATH` (or check `/opt/homebrew/bin/opencode`, `~/.opencode/bin/opencode`, `~/.local/bin/opencode`). Inspect available models with the Orchestra checkout's `orkestra models opencode` (or `opencode models`). In Orchestra, OpenCode is dedicated to `execution` and its models do not accept a reasoning effort parameter.
+3. Run `opencode run` non-interactively in the target workspace with `--model "<opencode_model_id>"`, `--format json`, `--archived` (so scripted runs stay out of interactive session lists), and `--auto` (when file edits or commands are authorized for the task). Pass the prompt after `--` and set a timeout suited to the task.
+4. Parse the NDJSON `stdout`: concatenate `part.text` from `"type": "text"` events, and inspect `"type": "error"` events alongside the exit code. Verify the resulting file changes in the workspace (such as diff and tests) and summarize/attribute OpenCode's changes.
+5. On failure (such as free-tier rate limits / `provider.free-limit`, authentication, model availability, or timeouts), report the exact error clearly rather than silently falling back to another model or provider.
+
+## Example
+
+Workspace execution / implementation task:
+
+```sh
+opencode run \
+  --model "$opencode_model_id" \
+  --format json \
+  --archived \
+  --auto \
+  -- "Implement the requested fix in src/app.py and report changed files and verification results."
+```

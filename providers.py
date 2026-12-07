@@ -14,10 +14,26 @@ TASK_TIMEOUT = 900
 
 
 def _executable(provider: str) -> str:
-    command = "codex" if provider == "codex" else "agy"
+    commands = {
+        "codex": "codex",
+        "antigravity": "agy",
+        "opencode": "opencode",
+    }
+    command = commands.get(provider)
+    if not command:
+        raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
     executable = shutil.which(command)
     if not executable and provider == "antigravity":
         executable = shutil.which(str(Path.home() / ".local" / "bin" / command))
+    if not executable and provider == "opencode":
+        for candidate in (
+            Path.home() / ".opencode" / "bin" / command,
+            Path("/opt/homebrew/bin") / command,
+            Path.home() / ".local" / "bin" / command,
+        ):
+            executable = shutil.which(str(candidate))
+            if executable:
+                break
     if not executable:
         raise RuntimeError(f"{command} komutu bulunamadı.")
     return str(Path(executable).absolute())
@@ -180,6 +196,29 @@ def _resolve_antigravity_model(selector: str, effort: str | None, entries: list[
     raise RuntimeError(f"Antigravity model kataloğunda bulunamadı: {selector}")
 
 
+def _opencode_models(executable: str) -> str:
+    result = _invoke([executable, "models"], timeout=CATALOG_TIMEOUT)
+    if result.returncode:
+        raise _process_error(result)
+    models = result.stdout.strip()
+    if not models:
+        raise RuntimeError("OpenCode model kataloğu boş döndü.")
+    return models
+
+
+def _opencode_model_ids(catalogue: str) -> list[str]:
+    entries = []
+    for raw in catalogue.splitlines():
+        line = raw.strip()
+        if not line or line.casefold().rstrip(":") in {"available models", "no models available"}:
+            continue
+        line = re.sub(r"^(?:[-*•]+\s*)", "", line)
+        model_id = line.split()[0] if line.split() else ""
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/#-]*", model_id) and "/" in model_id:
+            entries.append(model_id)
+    return list(dict.fromkeys(entries))
+
+
 def list_models(provider: str) -> str:
     if provider == "codex":
         title, models = _codex_catalog()
@@ -192,6 +231,8 @@ def list_models(provider: str) -> str:
     if provider == "antigravity":
         with tempfile.TemporaryDirectory(prefix="orchestra-agy-models-") as temporary:
             return _antigravity_models(_executable(provider), Path(temporary))
+    if provider == "opencode":
+        return _opencode_models(_executable(provider))
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 
@@ -212,6 +253,11 @@ def model_options(provider: str) -> list[dict]:
         if not models:
             raise RuntimeError("Antigravity model kataloğunda model kimliği bulunamadı.")
         return models
+    if provider == "opencode":
+        models = [{"model": model_id, "efforts": []} for model_id in _opencode_model_ids(list_models(provider))]
+        if not models:
+            raise RuntimeError("OpenCode model kataloğunda model kimliği bulunamadı.")
+        return models
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 
@@ -221,6 +267,8 @@ def run_task(task: dict, workspace: Path, prompt: str) -> str:
         return _run_codex(task, workspace, prompt)
     if provider == "antigravity":
         return _run_antigravity(task, workspace, prompt)
+    if provider == "opencode":
+        return _run_opencode(task, workspace, prompt)
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 
@@ -303,3 +351,67 @@ def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
         if not isinstance(response, str) or not response.strip():
             raise RuntimeError("Antigravity boş sonuç döndürdü.")
         return response.strip()
+
+
+def _opencode_error_detail(error: object) -> str:
+    if isinstance(error, str):
+        return error.strip()
+    if isinstance(error, dict):
+        message = error.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+        data = error.get("data")
+        if isinstance(data, dict) and isinstance(data.get("message"), str) and data["message"].strip():
+            return data["message"].strip()
+        return json.dumps(error, ensure_ascii=False)
+    return ""
+
+
+def _run_opencode(task: dict, workspace: Path, prompt: str) -> str:
+    if task.get("effort"):
+        raise RuntimeError("OpenCode görevleri effort parametresini desteklemez.")
+    args = [
+        _executable("opencode"),
+        "run",
+        "--model", task["model"],
+        "--format", "json",
+        "--archived",
+    ]
+    if task.get("write", False):
+        args.append("--auto")
+    result = _invoke([*args, "--", prompt], cwd=workspace)
+
+    parts = []
+    error_detail = ""
+    saw_json = False
+    for raw in result.stdout.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        saw_json = True
+        event_type = event.get("type")
+        if event_type == "text":
+            part = event.get("part")
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        elif event_type == "error":
+            detail = _opencode_error_detail(event.get("error"))
+            if detail:
+                error_detail = detail
+
+    if result.returncode:
+        raise _process_error(result, error_detail)
+    if error_detail:
+        raise RuntimeError(f"opencode çalıştırma hatası: {error_detail}")
+    response = "".join(parts).strip()
+    if not response:
+        if not saw_json and result.stdout.strip():
+            raise RuntimeError("OpenCode çıktısı JSON olarak okunamadı.")
+        raise RuntimeError("OpenCode boş sonuç döndürdü.")
+    return response

@@ -65,6 +65,7 @@ impl Role {
 pub(crate) enum Provider {
     Codex,
     Antigravity,
+    OpenCode,
 }
 
 impl Provider {
@@ -72,6 +73,7 @@ impl Provider {
         match self {
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::OpenCode => "opencode",
         }
     }
 
@@ -79,6 +81,7 @@ impl Provider {
         match self {
             Self::Codex => "Codex CLI",
             Self::Antigravity => "Antigravity CLI",
+            Self::OpenCode => "OpenCode CLI",
         }
     }
 }
@@ -192,12 +195,14 @@ impl ChatWidget {
             Err(err) => return Err(err.to_string()),
         };
         let roles: Assignments = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if roles.values().any(|a| {
+        if roles.iter().any(|(role, a)| {
             a.model.trim().is_empty()
                 || a.model.chars().any(char::is_control)
                 || a.effort
                     .as_ref()
                     .is_some_and(|e| e.trim().is_empty() || e.chars().any(char::is_control))
+                || (a.provider == Provider::OpenCode
+                    && (*role != Role::Execution || a.effort.is_some()))
         }) {
             return Err("Rol ataması geçersiz.".into());
         }
@@ -325,9 +330,12 @@ impl ChatWidget {
             let description = draft
                 .roles
                 .get(&role)
-                .map(|a| {
-                    let effort = a.effort.as_deref().unwrap_or("varsayılan");
-                    format!("{} · {} · {effort}", a.provider.label(), a.model)
+                .map(|a| match a.effort.as_deref() {
+                    Some(effort) => format!("{} · {} · {effort}", a.provider.label(), a.model),
+                    None if a.provider == Provider::OpenCode => {
+                        format!("{} · {}", a.provider.label(), a.model)
+                    }
+                    None => format!("{} · {} · varsayılan", a.provider.label(), a.model),
                 })
                 .unwrap_or_else(|| "Atanmadı".into());
             items.push(event_row(
@@ -375,11 +383,21 @@ impl ChatWidget {
             .iter()
             .enumerate()
             .map(|(idx, model)| {
-                event_row(
-                    &model.model,
-                    None,
-                    E::Efforts(draft.clone(), role, provider, models.clone(), idx),
-                )
+                let event = if provider == Provider::OpenCode {
+                    let mut next = draft.clone();
+                    next.roles.insert(
+                        role,
+                        Assignment {
+                            provider,
+                            model: model.model.clone(),
+                            effort: None,
+                        },
+                    );
+                    E::Roles(next)
+                } else {
+                    E::Efforts(draft.clone(), role, provider, models.clone(), idx)
+                };
+                event_row(&model.model, None, event)
             })
             .collect();
         picker(
@@ -414,15 +432,19 @@ impl ChatWidget {
             OrchestraPanelEvent::Providers(draft, role) => {
                 use OrchestraPanelEvent as E;
                 let mut items = Vec::new();
-                for provider in [Provider::Codex, Provider::Antigravity] {
+                for provider in [Provider::Codex, Provider::Antigravity, Provider::OpenCode] {
                     let mut item = event_row(
                         provider.label(),
                         None,
                         E::Load(draft.clone(), role, provider),
                     );
                     if role == Role::Execution && provider == Provider::Antigravity {
+                        item.disabled_reason = Some(
+                            "Dosya yazan görevler Codex CLI veya OpenCode CLI gerektirir.".into(),
+                        );
+                    } else if role != Role::Execution && provider == Provider::OpenCode {
                         item.disabled_reason =
-                            Some("Dosya yazan görevler Codex CLI gerektirir.".into());
+                            Some("OpenCode CLI yalnızca Execution rolü için kullanılır.".into());
                     }
                     items.push(item);
                 }

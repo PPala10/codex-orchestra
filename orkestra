@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile, mkdtemp
 from providers import list_models, model_options, run_task
 
 
-PROVIDERS = ("codex", "antigravity")
+PROVIDERS = ("codex", "antigravity", "opencode")
 TOOL_ROLES = ("research", "image_generation")
 ROLES = ("reasoning", "execution", "debugging", "testing", *TOOL_ROLES)
 ANALYSIS_MODEL = "gpt-6.2-astra"
@@ -41,13 +41,16 @@ def validate_model(selection, label):
     model = selection.get("model")
     if selection["provider"] == "antigravity":
         valid_model = isinstance(model, str) and model.isprintable() and model == model.strip() and bool(model)
+    elif selection["provider"] == "opencode":
+        valid_model = isinstance(model, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/#-]*", model))
     else:
-        valid_model = isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", model)
+        valid_model = isinstance(model, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", model))
     require(
         valid_model,
         f"{label} için geçerli bir model kimliği gir.",
     )
     if "effort" in selection:
+        require(selection["provider"] != "opencode", f"{label} için OpenCode effort desteklemez.")
         efforts = ("low", "medium", "high", "xhigh", "max")
         if selection["provider"] == "codex":
             efforts += ("none", "minimal", "ultra")
@@ -66,6 +69,10 @@ def validate_role_models(assignments):
         require(isinstance(selection, dict), f"{role} için model seçimi bir nesne olmalı.")
         require(selection.keys() <= {"provider", "model", "effort"}, f"{role} seçiminde bilinmeyen alan var.")
         validate_model(selection, role)
+        require(
+            selection["provider"] != "opencode" or role == "execution",
+            f"{role} rolü için OpenCode kullanılamaz. OpenCode yalnızca execution rolü içindir.",
+        )
     return assignments
 
 
@@ -130,7 +137,7 @@ def handle_roles_command(args):
         selection = {"provider": args.provider, "model": args.model}
         if args.effort:
             selection["effort"] = args.effort
-        validate_model(selection, args.role)
+        validate_role_models({args.role: selection})
         state["roles"][args.role] = selection
         state["active"] = True
         state["paused_by"] = None
@@ -189,6 +196,11 @@ def validate(data, plan_path):
             require(not task.get("write"), f"{task_id} için Antigravity yalnızca plan modunda çalışır.")
         else:
             require(not files, f"{task_id} için files alanı Antigravity görevlerine ait.")
+        if task["provider"] == "opencode" and "role" in task:
+            require(
+                task["role"] == "execution",
+                f"{task_id} için OpenCode yalnızca execution rolünde kullanılabilir.",
+            )
         for entry in files:
             relative = Path(entry)
             source = (workspace / relative).resolve()
@@ -235,6 +247,7 @@ def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=F
             "research dış kaynak araştırması, image_generation görsel üretimi içindir. "
             "Yalnızca hedef için gereken aşamaları üret. Yerel testleri çalıştırmak için Codex gerekir. "
             "Antigravity yalnızca plan modunda, kendisine verilen bilgilerle çalışır. "
+            "OpenCode yalnızca execution rolü içindir ve çalışma dizinindeki dosyaları düzenleyebilir. "
             "Seçimleri dikkate al, görevin yazma gereksinimini koru. Rol seçimleri: "
             + json.dumps(role_models, ensure_ascii=False) + ". "
         )
@@ -335,11 +348,15 @@ def configure(tasks):
     for task in tasks:
         print(f"\n{task['id']}\n{task['prompt']}")
         old_provider = task["provider"]
-        provider = input(f"Sağlayıcı (codex/antigravity) [{old_provider}] ").strip() or old_provider
+        provider = input(f"Sağlayıcı (codex/antigravity/opencode) [{old_provider}] ").strip() or old_provider
         require(provider in PROVIDERS, f"Bilinmeyen sağlayıcı. {provider}")
         require(
             provider != "antigravity" or not task.get("write"),
             f"{task['id']} düzenleme görevi. Antigravity'ye geçirmek için önce planı inceleme görevine çevir.",
+        )
+        require(
+            provider != "opencode" or task.get("role", "execution") == "execution",
+            f"{task['id']} için OpenCode yalnızca execution rolünde kullanılabilir.",
         )
         default = task["model"] if provider == old_provider else ""
         model = input(f"Model kimliği{f' [{default}]' if default else ''} ").strip() or default
@@ -415,7 +432,7 @@ def execute(tasks, workspace, plan_path, jobs):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Codex ve Antigravity görevlerini terminalden yönet.")
+    parser = argparse.ArgumentParser(description="Codex, Antigravity ve OpenCode görevlerini terminalden yönet.")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, help_text in (
         ("new", "Örnek bir görev planı oluştur."),
@@ -503,7 +520,7 @@ def main():
     data = json.loads(path.read_text(encoding="utf-8"))
     workspace, tasks = validate(data, path)
     if args.command == "configure":
-        print("Kataloglar  orkestra models codex  |  orkestra models antigravity")
+        print("Kataloglar  orkestra models codex  |  orkestra models antigravity  |  orkestra models opencode")
         configure(tasks)
         validate(data, path)
         save_plan(path, data, replace=True)

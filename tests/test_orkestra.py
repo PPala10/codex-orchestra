@@ -12,7 +12,10 @@ FAKE = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
 args = sys.argv[1:]
 if args == ["models"]:
-    print(os.environ.get("TEST_AGY_CATALOG", "Gemini (gemini-test)"))
+    if pathlib.Path(sys.argv[0]).name == "opencode":
+        print(os.environ.get("TEST_OPENCODE_CATALOG", "opencode/big-pickle\\nopencode/mimo-v2.6-flash-free"))
+    else:
+        print(os.environ.get("TEST_AGY_CATALOG", "Gemini (gemini-test)"))
     sys.exit(0)
 model = args[args.index("--model") + 1]
 if pathlib.Path(sys.argv[0]).name == "codex":
@@ -27,6 +30,16 @@ if pathlib.Path(sys.argv[0]).name == "codex":
     else:
         output = model + " cevap"
     pathlib.Path(args[args.index("--output-last-message") + 1]).write_text(output)
+elif pathlib.Path(sys.argv[0]).name == "opencode":
+    assert args[0] == "run" and "--format" in args and args[args.index("--format") + 1] == "json"
+    assert "--archived" in args
+    prompt = args[args.index("--") + 1]
+    if "fail-limit" in prompt:
+        print(json.dumps({"type": "error", "error": {"type": "provider.free-limit", "message": "Free usage limit reached."}}))
+        sys.exit(1)
+    mode = "auto" if "--auto" in args else "manual"
+    print(json.dumps({"type": "step_start", "part": {"type": "step-start"}}))
+    print(json.dumps({"type": "text", "part": {"type": "text", "text": f"{model} ({mode}) cevap"}}))
 else:
     assert "--sandbox" in args and args[args.index("--mode") + 1] == "plan"
     assert not pathlib.Path("private.txt").exists()
@@ -46,7 +59,7 @@ class TerminalFlow(unittest.TestCase):
             os.environ, PATH=f"{self.workspace}{os.pathsep}{os.environ['PATH']}",
             PYTHONDONTWRITEBYTECODE="1",
         )
-        for name in ("codex", "agy"):
+        for name in ("codex", "agy", "opencode"):
             executable = self.workspace / name
             executable.write_text(FAKE)
             executable.chmod(0o755)
@@ -354,3 +367,58 @@ class TerminalFlow(unittest.TestCase):
         cleared = self.invoke("roles", "--json", "clear")
         self.assertEqual(cleared.returncode, 0, cleared.stderr)
         self.assertEqual(json.loads(cleared.stdout), {"active": False, "paused_by": None, "roles": {}})
+
+    def test_opencode_models_execution_only_roles_and_task_execution(self):
+        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+
+        models_json = self.invoke("models", "opencode", "--json")
+        self.assertEqual(models_json.returncode, 0, models_json.stderr)
+        self.assertEqual(json.loads(models_json.stdout), [
+            {"model": "opencode/big-pickle", "efforts": []},
+            {"model": "opencode/mimo-v2.6-flash-free", "efforts": []},
+        ])
+
+        # OpenCode is allowed for execution without effort.
+        set_exec = self.invoke("roles", "--json", "set", "execution", "opencode", "opencode/big-pickle")
+        self.assertEqual(set_exec.returncode, 0, set_exec.stderr)
+        self.assertEqual(
+            json.loads(set_exec.stdout)["roles"]["execution"],
+            {"provider": "opencode", "model": "opencode/big-pickle"},
+        )
+
+        # OpenCode is rejected for non-execution roles and with effort.
+        for bad_args in (
+            ("roles", "set", "reasoning", "opencode", "opencode/big-pickle"),
+            ("roles", "set", "debugging", "opencode", "opencode/big-pickle"),
+            ("roles", "set", "execution", "opencode", "opencode/big-pickle", "--effort", "high"),
+        ):
+            with self.subTest(bad_args=bad_args):
+                bad = self.invoke(*bad_args)
+                self.assertEqual(bad.returncode, 2, bad.stderr)
+                self.assertIn("OpenCode", bad.stderr)
+
+        # Role planning applies OpenCode to write execution tasks cleanly.
+        planned = self.role_plan(
+            {"execution": {"provider": "opencode", "model": "opencode/big-pickle"}},
+            [{"id": "impl", "role": "execution", "prompt": "Uygula", "write": True}],
+        )
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        task, = json.loads(self.plan.read_text())["tasks"]
+        self.assertEqual((task["provider"], task["model"], task["write"]),
+                         ("opencode", "opencode/big-pickle", True))
+
+        # Running the plan executes opencode run --auto --format json --archived.
+        run = self.invoke("run", str(self.plan))
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        self.assertEqual(self.summary()["tasks"]["impl"]["status"], "success")
+        out_file, = self.workspace.glob(".orkestra/runs/*/impl.txt")
+        self.assertEqual(out_file.read_text().strip(), "opencode/big-pickle (auto) cevap")
+
+    def test_opencode_error_event_reports_reason_cleanly(self):
+        self.save([
+            {"id": "impl", "provider": "opencode", "model": "opencode/big-pickle",
+             "prompt": "fail-limit", "write": True},
+        ])
+        run = self.invoke("run", str(self.plan))
+        self.assertEqual(run.returncode, 1, run.stderr + run.stdout)
+        self.assertIn("Free usage limit reached.", self.summary()["tasks"]["impl"]["detail"])

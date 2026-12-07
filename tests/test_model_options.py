@@ -64,3 +64,28 @@ class ModelOptionsTests(unittest.TestCase):
                 {"model": "Claude Sonnet 5.5 (Low)", "efforts": []},
                 {"model": "Orchestrator (Argon)", "efforts": []},
             ])
+
+    def test_opencode_lists_models_without_efforts_and_deduplicates(self):
+        result = CompletedProcess(
+            ["opencode"],
+            0,
+            "opencode/big-pickle\nopencode/deepseek-v4.1-flash-free\nopencode/big-pickle\n",
+            "",
+        )
+        with patch("providers._executable", return_value="opencode"), \
+                patch("providers._invoke", return_value=result):
+            self.assertEqual(providers.model_options("opencode"), [
+                {"model": "opencode/big-pickle", "efforts": []},
+                {"model": "opencode/deepseek-v4.1-flash-free", "efforts": []},
+            ])
+            self.assertEqual(
+                providers.list_models("opencode"),
+                "opencode/big-pickle\nopencode/deepseek-v4.1-flash-free\nopencode/big-pickle",
+            )
+
+    def test_unreadable_opencode_catalog_reports_error(self):
+        result = CompletedProcess(["opencode"], 0, "No models available", "")
+        with patch("providers._executable", return_value="opencode"), \
+                patch("providers._invoke", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "OpenCode"):
+                providers.model_options("opencode")

@@ -321,6 +321,7 @@ async fn model_selection_pauses_orchestra_until_saved_again_via_orchestra() {
     submit_composer_command(&mut chat, "Tek modelle devam et");
     let texts = submitted_texts(&mut operations);
     assert_eq!(texts, vec!["Tek modelle devam et"]);
+    chat.on_task_complete(None, /*completion*/ None, /*from_replay*/ false);
 
     chat.open_orchestra_panel(None);
     let popup = render_bottom_popup(&chat, 100);
@@ -358,4 +359,81 @@ async fn model_selection_without_saved_roles_does_not_pause_orchestra() {
     let (mut chat, _events, _operations) = chat_with_thread().await;
     chat.pause_orchestra_for_model_selection();
     assert!(!chat.is_orchestra_paused());
+}
+
+#[tokio::test]
+async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step() {
+    use crate::chatwidget::orchestra_panel::{CatalogModel, OrchestraPanelEvent as E, Provider};
+    let (mut chat, mut events, mut operations) = chat_with_thread().await;
+    let mut press = |chat: &mut ChatWidget, key| {
+        chat.handle_key_event(KeyEvent::from(KeyCode::Char(key)));
+        orchestra_events(&mut events).pop().expect("picker event")
+    };
+
+    // Reasoning role disables OpenCode CLI.
+    chat.open_orchestra_panel(None);
+    let providers_event = press(&mut chat, '1');
+    chat.handle_orchestra_panel_event(providers_event);
+    let reasoning_popup = render_bottom_popup(&chat, 100);
+    assert!(reasoning_popup.contains("OpenCode CLI"), "{reasoning_popup}");
+    assert!(
+        reasoning_popup.contains("OpenCode CLI yalnızca Execution rolü için kullanılır."),
+        "{reasoning_popup}"
+    );
+
+    // Execution role enables OpenCode CLI and disables Antigravity CLI.
+    chat.open_orchestra_panel(None);
+    let E::Providers(draft, role) = press(&mut chat, '2') else {
+        panic!("expected execution role")
+    };
+    chat.handle_orchestra_panel_event(E::Providers(draft.clone(), role));
+    let exec_popup = render_bottom_popup(&chat, 100);
+    assert!(exec_popup.contains("OpenCode CLI"), "{exec_popup}");
+    assert!(
+        exec_popup.contains("Codex CLI veya OpenCode CLI"),
+        "{exec_popup}"
+    );
+
+    // Selecting an OpenCode model skips effort selection and returns directly to the role list.
+    let models: Vec<CatalogModel> =
+        serde_json::from_str(r#"[{"model":"opencode/big-pickle","efforts":[]}]"#).unwrap();
+    chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::OpenCode, models.into()));
+    let assigned = press(&mut chat, '1');
+    assert!(matches!(assigned, E::Roles(_)), "{assigned:?}");
+    chat.handle_orchestra_panel_event(assigned);
+
+    let role_popup = render_bottom_popup(&chat, 100);
+    assert!(
+        role_popup.contains("OpenCode CLI · opencode/big-pickle"),
+        "{role_popup}"
+    );
+    assert!(!role_popup.contains("big-pickle · varsayılan"), "{role_popup}");
+
+    let save = press(&mut chat, '7');
+    chat.handle_orchestra_panel_event(save);
+    assert_eq!(
+        chat.orchestra_roles_json().as_deref(),
+        Some(r#"{"execution":{"provider":"opencode","model":"opencode/big-pickle"}}"#)
+    );
+    assert!(submitted_texts(&mut operations).is_empty());
+}
+
+#[tokio::test]
+async fn invalid_opencode_profile_entries_are_rejected() {
+    let (chat, _events, _operations) = chat_with_thread().await;
+    let profile = chat.config.codex_home.join("orchestra-role-models.json");
+
+    std::fs::write(
+        &profile,
+        r#"{"reasoning":{"provider":"opencode","model":"opencode/big-pickle"}}"#,
+    )
+    .unwrap();
+    assert_eq!(chat.orchestra_roles_json(), None);
+
+    std::fs::write(
+        &profile,
+        r#"{"execution":{"provider":"opencode","model":"opencode/big-pickle","effort":"high"}}"#,
+    )
+    .unwrap();
+    assert_eq!(chat.orchestra_roles_json(), None);
 }
