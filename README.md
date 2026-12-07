@@ -57,11 +57,11 @@ On both Codex and Antigravity (`agy`), switching to a single model with `/model`
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
-Antigravity sessions keep an independent Orchestra profile separate from Codex. To enable Orchestra and cross-provider delegation from Antigravity (and OpenCode delegation from both Codex and Antigravity), symlink the bundled skills into `~/.agents/skills`:
+Antigravity sessions keep an independent Orchestra profile separate from Codex. To enable Orchestra and cross-provider delegation from both Codex and Antigravity (Antigravity delegation from Codex, Codex delegation from Antigravity, and OpenCode delegation from both), symlink the bundled skills into `~/.agents/skills`:
 
 ```sh
 mkdir -p "$HOME/.agents/skills"
-for skill in orchestra codex-delegation opencode-delegation; do
+for skill in orchestra antigravity-delegation codex-delegation opencode-delegation; do
   target="$HOME/.agents/skills/$skill"
   if [[ ! -e "$target" && ! -L "$target" ]]; then
     ln -s "$(pwd -P)/.agents/skills/$skill" "$target"
@@ -83,7 +83,14 @@ Manage Antigravity's independent role profile from the terminal with `orkestra r
 
 ## Using Orchestra in Codex
 
-The bundled `orchestra` skill lives at `.agents/skills/orchestra/SKILL.md`, and `opencode-delegation` lives at `.agents/skills/opencode-delegation/SKILL.md`. In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply task-specific overrides. Use `/orchestra` to save persistent role models.
+All four bundled skills live under `.agents/skills/`:
+
+- `orchestra` (`.agents/skills/orchestra/SKILL.md`) applies provider, model, and effort assignments across roles.
+- `antigravity-delegation` (`.agents/skills/antigravity-delegation/SKILL.md`) delegates scoped analysis to Antigravity through its isolated runner, `.agents/skills/antigravity-delegation/scripts/delegate.sh`.
+- `codex-delegation` (`.agents/skills/codex-delegation/SKILL.md`) delegates scoped work to Codex from Antigravity.
+- `opencode-delegation` (`.agents/skills/opencode-delegation/SKILL.md`) delegates implementation work to OpenCode.
+
+In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply task-specific overrides. Use `/orchestra` to save persistent role models. The delegation skills can also be invoked directly: `$antigravity-delegation ...` runs the standalone `scripts/delegate.sh` runner, which stages only the explicitly listed workspace-relative `--file` inputs in an isolated temporary working directory. Follow up on a task with `--conversation <conversation_id>` to resume the same Antigravity session.
 
 ## Using `/orchestra` in Any Project
 
