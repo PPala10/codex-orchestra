@@ -301,3 +301,56 @@ class TerminalFlow(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("fallback_eligible", result.stderr)
         self.assertFalse(self.plan.exists())
+
+    def test_antigravity_roles_lifecycle_and_model_pause(self):
+        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        self.env["CODEX_HOME"] = str(self.workspace / "codex-home")
+
+        initial = self.invoke("roles", "--json", "show")
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        self.assertEqual(json.loads(initial.stdout), {"active": False, "paused_by": None, "roles": {}})
+
+        # Resuming with no saved roles fails cleanly.
+        empty_resume = self.invoke("roles", "resume")
+        self.assertEqual(empty_resume.returncode, 2)
+
+        # Assign bidirectional roles (codex for execution, antigravity for reasoning).
+        set_exec = self.invoke("roles", "--json", "set", "execution", "codex", "gpt-5.4", "--effort", "high")
+        self.assertEqual(set_exec.returncode, 0, set_exec.stderr)
+        state = json.loads(set_exec.stdout)
+        self.assertTrue(state["active"])
+        self.assertIsNone(state["paused_by"])
+        self.assertEqual(state["roles"]["execution"], {"provider": "codex", "model": "gpt-5.4", "effort": "high"})
+        self.assertFalse((self.workspace / "codex-home" / "orchestra-role-models.json").exists())
+
+        set_reason = self.invoke("roles", "--json", "set", "reasoning", "antigravity", "gemini-pro")
+        self.assertEqual(set_reason.returncode, 0, set_reason.stderr)
+
+        # Pausing via /model keeps saved roles intact while deactivating Orchestra.
+        paused = self.invoke("roles", "--json", "pause", "--reason", "model")
+        self.assertEqual(paused.returncode, 0, paused.stderr)
+        paused_state = json.loads(paused.stdout)
+        self.assertFalse(paused_state["active"])
+        self.assertEqual(paused_state["paused_by"], "model")
+        self.assertEqual(set(paused_state["roles"]), {"execution", "reasoning"})
+
+        shown = self.invoke("roles", "show")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("Duraklatıldı (/model seçimi)", shown.stdout)
+
+        # Resuming re-activates Orchestra with saved roles preserved.
+        resumed = self.invoke("roles", "--json", "resume")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        resumed_state = json.loads(resumed.stdout)
+        self.assertTrue(resumed_state["active"])
+        self.assertIsNone(resumed_state["paused_by"])
+        self.assertEqual(set(resumed_state["roles"]), {"execution", "reasoning"})
+
+        # Unsetting one role keeps the other active; clear resets everything.
+        unset = self.invoke("roles", "--json", "unset", "reasoning")
+        self.assertEqual(unset.returncode, 0, unset.stderr)
+        self.assertEqual(set(json.loads(unset.stdout)["roles"]), {"execution"})
+
+        cleared = self.invoke("roles", "--json", "clear")
+        self.assertEqual(cleared.returncode, 0, cleared.stderr)
+        self.assertEqual(json.loads(cleared.stdout), {"active": False, "paused_by": None, "roles": {}})

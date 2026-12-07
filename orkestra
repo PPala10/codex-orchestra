@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from graphlib import CycleError, TopologicalSorter
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -55,6 +56,10 @@ def validate_model(selection, label):
 
 def parse_role_models(raw):
     assignments = json.loads(raw)
+    return validate_role_models(assignments)
+
+
+def validate_role_models(assignments):
     require(isinstance(assignments, dict), "Rol seçimleri bir JSON nesnesi olmalı.")
     for role, selection in assignments.items():
         require(role in ROLES, f"Bilinmeyen görev rolü. {role}")
@@ -62,6 +67,97 @@ def parse_role_models(raw):
         require(selection.keys() <= {"provider", "model", "effort"}, f"{role} seçiminde bilinmeyen alan var.")
         validate_model(selection, role)
     return assignments
+
+
+def agy_profile_path(override=None):
+    if override is not None:
+        return Path(override).expanduser().resolve()
+    home = Path(os.environ.get("ORKESTRA_HOME") or (Path.home() / ".orkestra")).expanduser()
+    return home / "agy-orchestra.json"
+
+
+def load_agy_profile(path):
+    if not path.exists():
+        return {"active": False, "paused_by": None, "roles": {}}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    require(isinstance(data, dict), "Antigravity Orkestra profili bir JSON nesnesi olmalı.")
+    active = data.get("active", False)
+    require(type(active) is bool, "active alanı true veya false olmalı.")
+    paused_by = data.get("paused_by")
+    require(paused_by is None or text_field(paused_by), "paused_by alanı metin veya null olmalı.")
+    roles = validate_role_models(data.get("roles", {}))
+    return {"active": active and bool(roles), "paused_by": paused_by, "roles": roles}
+
+
+def save_agy_profile(path, state):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    normalized = {
+        "active": bool(state["active"]) and bool(state["roles"]),
+        "paused_by": state["paused_by"] if not state["active"] else None,
+        "roles": state["roles"],
+    }
+    save_plan(path, normalized, replace=True)
+    return normalized
+
+
+def format_agy_profile(state):
+    if state["active"] and state["roles"]:
+        status = "Etkin"
+    elif state["roles"] and state["paused_by"] == "model":
+        status = "Duraklatıldı (/model seçimi)"
+    elif state["roles"]:
+        status = "Duraklatıldı"
+    else:
+        status = "Kapalı (kayıtlı rol yok)"
+    lines = [f"Antigravity Orkestra  {status}"]
+    for role in ROLES:
+        selection = state["roles"].get(role)
+        if not selection:
+            continue
+        effort = f" · {selection['effort']}" if selection.get("effort") else ""
+        lines.append(f"  {role}  {selection['provider']} / {selection['model']}{effort}")
+    return "\n".join(lines)
+
+
+def handle_roles_command(args):
+    path = agy_profile_path(args.file)
+    state = load_agy_profile(path)
+    action = args.roles_action
+
+    if action == "show":
+        pass
+    elif action == "set":
+        selection = {"provider": args.provider, "model": args.model}
+        if args.effort:
+            selection["effort"] = args.effort
+        validate_model(selection, args.role)
+        state["roles"][args.role] = selection
+        state["active"] = True
+        state["paused_by"] = None
+        state = save_agy_profile(path, state)
+    elif action == "unset":
+        state["roles"].pop(args.role, None)
+        if not state["roles"]:
+            state["active"] = False
+            state["paused_by"] = None
+        state = save_agy_profile(path, state)
+    elif action == "pause":
+        state["active"] = False
+        state["paused_by"] = args.reason
+        state = save_agy_profile(path, state)
+    elif action == "resume":
+        require(bool(state["roles"]), "Etkinleştirilecek kayıtlı Antigravity rol ataması yok.")
+        state["active"] = True
+        state["paused_by"] = None
+        state = save_agy_profile(path, state)
+    elif action == "clear":
+        state = save_agy_profile(path, {"active": False, "paused_by": None, "roles": {}})
+
+    if args.json:
+        print(json.dumps(state, ensure_ascii=False))
+    else:
+        print(format_agy_profile(state))
+    return 0
 
 
 def validate(data, plan_path):
@@ -342,6 +438,26 @@ def main():
     models = commands.add_parser("models", help="Sağlayıcının model kataloğunu göster.")
     models.add_argument("provider", choices=PROVIDERS)
     models.add_argument("--json", action="store_true", help="Modelleri ve çaba seçeneklerini JSON olarak göster.")
+
+    roles = commands.add_parser(
+        "roles",
+        help="Antigravity için bağımsız Orkestra rol atamalarını ve durumunu yönet.",
+    )
+    roles.add_argument("--file", type=Path, default=None, help="Profil JSON dosya yolu.")
+    roles.add_argument("--json", action="store_true", help="Çıktıyı JSON olarak göster.")
+    roles_sub = roles.add_subparsers(dest="roles_action", required=True)
+    roles_sub.add_parser("show", help="Mevcut rol atamalarını ve etkin/duraklatılmış durumunu göster.")
+    roles_set = roles_sub.add_parser("set", help="Bir role sağlayıcı ve model ata ve Orkestra'yı etkinleştir.")
+    roles_set.add_argument("role", choices=ROLES)
+    roles_set.add_argument("provider", choices=PROVIDERS)
+    roles_set.add_argument("model")
+    roles_set.add_argument("--effort", default=None)
+    roles_unset = roles_sub.add_parser("unset", help="Bir rolün atamasını kaldır.")
+    roles_unset.add_argument("role", choices=ROLES)
+    roles_pause = roles_sub.add_parser("pause", help="Kayıtlı rolleri koruyarak Orkestra'yı duraklat.")
+    roles_pause.add_argument("--reason", default="model", help="Duraklatma nedeni (varsayılan: model).")
+    roles_sub.add_parser("resume", help="Duraklatılmış Orkestra rol atamalarını yeniden etkinleştir.")
+    roles_sub.add_parser("clear", help="Tüm kayıtlı rol atamalarını temizle ve Orkestra'yı kapat.")
     args = parser.parse_args()
 
     if args.command == "models":
@@ -350,6 +466,8 @@ def main():
         else:
             print(list_models(args.provider).strip())
         return 0
+    if args.command == "roles":
+        return handle_roles_command(args)
 
     path = args.file.expanduser().resolve()
     if args.command in ("new", "plan"):

@@ -36,6 +36,35 @@ Değiştirmek istediğin rolü, ardından sağlayıcıyı, modeli ve düşünme 
 
 **Kaydet**, rol atamalarını kullanıcı ayarlarına yazar ve yeni oturumlara taşır. Sohbette iş istediğinde Codex kayıtlı seçimleri ilgili alt görevlere uygular. Bir rolün seçimini silmek için rolü aç, **Atamayı kaldır** ve ardından **Kaydet** seçeneklerini kullan. Herhangi bir görev için açıkça belirttiğin model, kayıtlı rol seçiminin önüne geçer.
 
+### `/model` ile otomatik duraklatma
+
+Hem Codex hem de Antigravity (`agy`) tarafında `/orchestra` ile rol sistemi kurduktan sonra `/model` yazıp tek bir model seçersen Orkestra otomatik olarak duraklatılır ve sonraki görevler seçtiğin tek modelle yürütülür.
+
+- **Codex’te:** `/model` seçimi kayıtlı rolleri silmeden Orkestra’yı duraklatır. Yeniden açmak için `/orchestra` panelini açıp **Kaydet** seçmen yeterlidir.
+- **Antigravity (`agy`) içinde:** `agy` kendi bağımsız Orkestra profilini (`~/.orkestra/agy-orchestra.json`) kullanır ve varsayılan olarak kapalıdır. `/orchestra` ile etkinleştirildikten sonra `/model` değiştirirsen Orkestra duraklatılır; tekrar `/orchestra` yazana kadar tek modelle devam eder.
+
+## Antigravity (`agy`) içinden iki yönlü Orchestra
+
+Antigravity oturumları Codex’in Orkestra profilinden bağımsız çalışır. `agy` içinden Codex’e görev devretmek için proje içindeki `codex-delegation` becerisini kullanıcı dizinine bağlayabilirsin:
+
+```sh
+mkdir -p "$HOME/.agents/skills"
+target="$HOME/.agents/skills/codex-delegation"
+if [[ ! -e "$target" && ! -L "$target" ]]; then
+  ln -s "$(pwd -P)/.agents/skills/codex-delegation" "$target"
+fi
+```
+
+Antigravity’nin bağımsız rol profilini doğrudan terminalden de yönetebilirsin:
+
+```sh
+./orkestra roles show
+./orkestra roles set execution codex gpt-5.4 --effort high
+./orkestra roles pause --reason model
+./orkestra roles resume
+./orkestra roles clear
+```
+
 ## Codex içinden
 
 Proje içindeki Orkestra becerisi `.agents/skills/orchestra/SKILL.md` dosyasında bulunur. Klonun kök dizininde bir Codex oturumu aç.

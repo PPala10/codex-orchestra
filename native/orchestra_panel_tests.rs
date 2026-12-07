@@ -301,3 +301,61 @@ async fn fallback_requires_fresh_five_hour_usage_above_75_percent() {
         assert_eq!(chat.orchestra_prefers_antigravity(), expected);
     }
 }
+
+#[tokio::test]
+async fn model_selection_pauses_orchestra_until_saved_again_via_orchestra() {
+    let (mut chat, mut events, mut operations) = chat_with_thread().await;
+    let json = r#"{"testing":{"provider":"codex","model":"test-model","effort":"medium"}}"#;
+    std::fs::write(
+        chat.config.codex_home.join("orchestra-role-models.json"),
+        json,
+    )
+    .unwrap();
+    assert!(!chat.is_orchestra_paused());
+    assert_eq!(chat.orchestra_roles_json().as_deref(), Some(json));
+
+    chat.pause_orchestra_for_model_selection();
+    assert!(chat.is_orchestra_paused());
+    assert_eq!(chat.orchestra_roles_json(), None);
+
+    submit_composer_command(&mut chat, "Tek modelle devam et");
+    let texts = submitted_texts(&mut operations);
+    assert_eq!(texts, vec!["Tek modelle devam et"]);
+
+    chat.open_orchestra_panel(None);
+    let popup = render_bottom_popup(&chat, 100);
+    assert!(popup.contains("duraklatıldı"), "{popup}");
+    assert!(popup.contains("test-model"), "{popup}");
+
+    // Cancelling with Esc keeps Orchestra paused.
+    chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
+    for event in orchestra_events(&mut events) {
+        chat.handle_orchestra_panel_event(event);
+    }
+    assert!(chat.is_orchestra_paused());
+    assert_eq!(chat.orchestra_roles_json(), None);
+
+    // Re-opening /orchestra and selecting Kaydet re-enables Orchestra.
+    chat.open_orchestra_panel(None);
+    press_down(&mut chat, SAVE_DOWNS);
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    for event in orchestra_events(&mut events) {
+        chat.handle_orchestra_panel_event(event);
+    }
+    assert!(!chat.is_orchestra_paused());
+    assert_eq!(chat.orchestra_roles_json().as_deref(), Some(json));
+
+    submit_composer_command(&mut chat, "Orkestra ile devam et");
+    let texts = submitted_texts(&mut operations);
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains("Orkestra ile devam et"));
+    assert!(texts[0].contains("yalnızca yönlendirme"));
+    assert!(texts[0].contains(json));
+}
+
+#[tokio::test]
+async fn model_selection_without_saved_roles_does_not_pause_orchestra() {
+    let (mut chat, _events, _operations) = chat_with_thread().await;
+    chat.pause_orchestra_for_model_selection();
+    assert!(!chat.is_orchestra_paused());
+}

@@ -119,6 +119,7 @@ impl Eq for LoadingView {}
 
 const LOADING_VIEW_ID: &str = "orchestra-loading";
 const PROFILE: &str = "orchestra-role-models.json";
+const PAUSED_MARKER: &str = "orchestra-paused";
 
 fn model_catalog(provider: Provider) -> Result<Vec<CatalogModel>, String> {
     let exe = std::env::current_exe()
@@ -203,7 +204,46 @@ impl ChatWidget {
         Ok(roles)
     }
 
+    pub(crate) fn is_orchestra_paused(&self) -> bool {
+        self.config.codex_home.join(PAUSED_MARKER).is_file()
+    }
+
+    fn set_orchestra_paused(&self, paused: bool) -> std::io::Result<()> {
+        let marker = self.config.codex_home.join(PAUSED_MARKER);
+        if paused {
+            std::fs::write(marker, b"model\n")
+        } else {
+            match std::fs::remove_file(marker) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err),
+            }
+        }
+    }
+
+    /// Pause Orchestra when the user explicitly selects a single model via `/model`.
+    pub(crate) fn pause_orchestra_for_model_selection(&mut self) {
+        let has_roles = self
+            .read_orchestra_roles()
+            .ok()
+            .is_some_and(|roles| !roles.is_empty());
+        if !has_roles || self.is_orchestra_paused() {
+            return;
+        }
+        if self.set_orchestra_paused(true).is_ok() {
+            self.add_info_message(
+                "Tek model seçildi; Orkestra duraklatıldı. Tekrar açmak için /orchestra yaz."
+                    .into(),
+                None,
+            );
+            self.request_redraw();
+        }
+    }
+
     pub(super) fn orchestra_roles_json(&self) -> Option<String> {
+        if self.is_orchestra_paused() {
+            return None;
+        }
         let roles = self.read_orchestra_roles().ok()?;
         if roles.is_empty() {
             return None;
@@ -296,14 +336,24 @@ impl ChatWidget {
                 E::Providers(draft.clone(), role),
             ));
         }
+        let paused = self.is_orchestra_paused() && !draft.roles.is_empty();
+        let save_description = if paused {
+            "Orkestra'yı yeniden etkinleştir ve seçimleri kaydet"
+        } else {
+            "Seçimleri kaydet; sonraki tüm işlerde kullanılır"
+        };
         items.push(event_row(
             "Kaydet",
-            Some("Seçimleri kaydet; sonraki tüm işlerde kullanılır".into()),
+            Some(save_description.into()),
             E::Save(draft.clone()),
         ));
-        let subtitle = notice.unwrap_or_else(|| match &draft.request {
-            Some(request) => format!("İstek: {request}"),
-            None => ORCHESTRA_PANEL_SUBTITLE.to_string(),
+        let subtitle = notice.unwrap_or_else(|| match (&draft.request, paused) {
+            (Some(request), true) => format!("Orkestra duraklatıldı (/model) · İstek: {request}"),
+            (Some(request), false) => format!("İstek: {request}"),
+            (None, true) => {
+                "Orkestra duraklatıldı (/model). Etkinleştirmek için Kaydet seç.".to_string()
+            }
+            (None, false) => ORCHESTRA_PANEL_SUBTITLE.to_string(),
         });
         let back = E::Cancel {
             request: draft.request,
@@ -468,11 +518,17 @@ impl ChatWidget {
                 ));
             }
             OrchestraPanelEvent::Save(draft) => {
-                if let Err(e) = self.save_orchestra_roles(&draft.roles) {
+                let was_paused = self.is_orchestra_paused();
+                if let Err(e) = self
+                    .save_orchestra_roles(&draft.roles)
+                    .and_then(|()| self.set_orchestra_paused(false))
+                {
                     self.role_picker(draft, Some(format!("Kaydedilemedi: {e}")));
                 } else {
                     let message = if draft.roles.is_empty() {
                         "Orkestra rol atamaları kapalı."
+                    } else if was_paused {
+                        "Orkestra yeniden etkinleştirildi."
                     } else {
                         "Orkestra rol modelleri kaydedildi."
                     };

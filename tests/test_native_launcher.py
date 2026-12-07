@@ -135,6 +135,8 @@ class NativeLauncherTests(unittest.TestCase):
             self.assertIn("self.open_orchestra_panel(/*request*/ None);", dispatch)
             self.assertIn("self.open_orchestra_panel(Some(message.text));", dispatch)
             self.assertNotIn('insert_str("$orchestra ")', dispatch)
+            event_dispatch = patched["codex-rs/tui/src/app/event_dispatch.rs"]
+            self.assertIn("self.chat_widget.pause_orchestra_for_model_selection();", event_dispatch)
             launcher["apply_patch"](source)
             for relative in launcher["PATCHES"]:
                 self.assertEqual((source / relative).read_text(), patched[relative])
